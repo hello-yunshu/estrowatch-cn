@@ -479,7 +479,7 @@ function wantNativeSwitch(){
  const ios=/iP(hone|ad|od)/.test(ua)||(/Macintosh/.test(ua)&&touch); // iPadOS 13+ 桌面 UA
  return ios&&touch&&switchRenders();
 }
-let nativeInput=null,nativeBtn=null,nativeRO=null,nativeRow=null;
+let nativeInput=null,nativeBtn=null,nativeRO=null;
 // 命中区域取布局盒（offset*），不取动画后的 getBoundingClientRect：动画期间保持稳定。
 function stableWishRect(el,btn){
  // 透明 input 自身不做缩放，直接用它的真实矩形。普通按钮的动画只以中心为
@@ -504,7 +504,7 @@ function teardownNativeSwitch(){
  if(nativeRO){try{nativeRO.disconnect()}catch{}}
  const input=nativeInput;
  if(input){input.onpointerdown=input.onpointermove=input.onpointerup=input.onpointercancel=input.onlostpointercapture=null;try{input.remove()}catch{}}
- nativeInput=nativeBtn=nativeRO=nativeRow=null;nativeHaptic=false;
+ nativeInput=nativeBtn=nativeRO=null;nativeHaptic=false;
 }
 function mountNativeSwitch(btn,wire){
  teardownNativeSwitch();
@@ -515,7 +515,7 @@ function mountNativeSwitch(btn,wire){
  input.id='wishnative';input.className='wishnative';
  input.tabIndex=-1;input.setAttribute('aria-hidden','true');input.setAttribute('autocomplete','off');
  row.appendChild(input);
- nativeInput=input;nativeBtn=btn;nativeRow=row;
+ nativeInput=input;nativeBtn=btn;
  if(!placeNativeNow()){teardownNativeSwitch();return null;}
  nativeHaptic=true;
  if(window.ResizeObserver){try{nativeRO=new ResizeObserver(()=>placeNativeNow());nativeRO.observe(btn);nativeRO.observe(row);}catch{nativeRO=null;}}

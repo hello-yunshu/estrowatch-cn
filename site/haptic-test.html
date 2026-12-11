@@ -186,9 +186,13 @@ Trial.prototype.move=function(e){
  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom){this.event('slide-cancel',e);this.gesture.closedAt=performance.now();this.stop('滑出',true)}
 };
 Trial.prototype.up=function(e){
+ if(this.variant==='A'){this.event('pointerup-observe',e);return}
  if(this.active===null||e.pointerId!==this.active)return;this.event('pointerup',e);if(this.gesture)this.gesture.closedAt=performance.now();this.stop('松手',false);
 };
-Trial.prototype.cancel=function(e){if(this.active===null||e.pointerId!==this.active)return;this.event('pointercancel',e);if(this.gesture)this.gesture.closedAt=performance.now();this.stop('pointercancel',true)};
+Trial.prototype.cancel=function(e){
+ if(this.variant==='A'){this.event('pointercancel-observe',e);return}
+ if(this.active===null||e.pointerId!==this.active)return;this.event('pointercancel',e);if(this.gesture)this.gesture.closedAt=performance.now();this.stop('pointercancel',true);
+};
 Trial.prototype.lost=function(e){this.event('lostpointercapture',e);if(this.active!==null&&e.pointerId===this.active){if(this.gesture)this.gesture.closedAt=performance.now();this.stop('lostpointercapture',true)}};
 Trial.prototype.native=function(kind,e){
  if(kind==='change')this.changeEvents++;else this.clickEvents++;this.event(kind,e);
