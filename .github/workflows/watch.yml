@@ -1,0 +1,31 @@
+name: Watch sources
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 1 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: estrowatch-watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests
+      - run: node --test counter/test_worker.mjs
+      - run: python engine/watch.py
+      - run: python engine/build.py
+      - name: Persist discovery only
+        run: |
+          git config user.name 'estrowatch[bot]'
+          git config user.email 'estrowatch[bot]@users.noreply.github.com'
+          git add data/state.json data/candidates.json data/status.json
+          if ! git diff --cached --quiet; then git commit -m 'chore: watch sources'; git push; fi

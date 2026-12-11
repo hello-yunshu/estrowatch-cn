@@ -1,0 +1,48 @@
+name: Publish Pages
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [CI, Watch sources]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: estrowatch-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: vars.PAGES_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')) && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests
+      - run: node --test counter/test_worker.mjs
+      - run: python engine/build.py
+        env:
+          COUNTER_URL: ${{ vars.COUNTER_URL }}
+          SITE_URL: ${{ vars.SITE_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
+      - run: python engine/check_js.py
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

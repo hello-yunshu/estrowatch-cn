@@ -1,0 +1,35 @@
+{
+  "lastRun": null,
+  "lastPublished": "2026.11.26",
+  "summary": "尚未运行自动监测",
+  "sources": {
+    "cninfo": {
+      "state": "not_run"
+    },
+    "ctgov": {
+      "state": "not_run"
+    },
+    "jincheng": {
+      "state": "not_run"
+    },
+    "trial-spray-mirror": {
+      "state": "not_run"
+    },
+    "trial-combo-mirror": {
+      "state": "not_run"
+    },
+    "nmpa-direct": {
+      "state": "not_integrated"
+    },
+    "cde-direct": {
+      "state": "not_integrated"
+    },
+    "ctr-direct": {
+      "state": "not_integrated"
+    }
+  },
+  "llm": {
+    "state": "disabled",
+    "calls": 0
+  }
+}

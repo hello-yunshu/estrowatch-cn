@@ -1,0 +1,13 @@
+name = "estrowatch-counter"
+main = "worker.mjs"
+compatibility_date = "2025-01-01"
+[vars]
+ALLOWED_ORIGIN = "https://yunyunyshu.github.io"
+[[d1_databases]]
+binding = "DB"
+database_name = "estrowatch-counter"
+database_id = "REPLACE_WITH_D1_ID"
+[[ratelimits]]
+name = "RATE_LIMIT"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }

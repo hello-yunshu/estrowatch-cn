@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+*.tmp
+node_modules/
+.DS_Store
+dist/
+!.env.example
+.pytest_cache/
+.coverage
+counter/wrangler.toml
+.wrangler/
+
+data/.watch.lock

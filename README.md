@@ -1,0 +1,36 @@
+<div align="center">
+  <img src="assets/logo.svg" width="76" alt="EstroWatch CN">
+  <h1>EstroWatch CN</h1>
+  <p><strong>中国雌激素动态追踪</strong></p>
+  <p>关注新产品，记录每一步进展。</p>
+  <p><a href="https://yunyunyshu.github.io/estrowatch-cn/">访问网站</a> · <a href="docs/DEPLOYMENT.md">部署指南</a> · <a href="https://x.com/yunyunyshu">X</a></p>
+</div>
+
+---
+
+EstroWatch CN 是一个独立的公开信息追踪项目，关注雌激素产品在中国的研发、引进、审批与实际供应进展。
+
+### 关注什么
+
+- 雌二醇贴片、透皮喷雾剂及相关新剂型
+- 新产品的临床试验、注册与商业化进展
+- 已有产品的重要供应变化
+
+### 如何运作
+
+公开来源 → 定时发现 → 去重与证据核验 → 更新网站
+
+以 GitHub Actions 定时检查公开资料，保留原始来源与历史记录。AI 为可选的候选分类工具，不决定审批状态或上市时间。网站支持明暗主题自动切换、关注列表与 RSS（配置后启用）。
+
+### 一起完善
+
+欢迎通过 [Issues](https://github.com/yunyunyshu/estrowatch-cn/issues) 提交新线索或纠错，尽量附上原始链接与发布日期。
+
+- [部署与配置](docs/DEPLOYMENT.md)
+- [数据审核规则](docs/REVIEW.md)
+- [当前覆盖与限制](docs/STATUS.md) · [Agent 维护契约](AGENTS.md)
+
+> 本项目不提供用药建议，不销售药品。签约、临床登记、获批与实际上市是不同的事实，请以原始监管及企业披露为准。
+
+<sub>由 [云云朮](https://x.com/yunyunyshu) 维护 · 独立、开放、持续记录</sub>
+
