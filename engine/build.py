@@ -36,14 +36,20 @@ def build():
         if value:
             u=urlsplit(value)
             if u.scheme!='https' or not u.hostname or u.username or u.password or u.fragment or u.query: raise ValueError('Invalid '+key)
-    status={**status,'counterUrl':os.getenv('COUNTER_URL',''),'snapshotUrl':os.getenv('COUNT_SNAPSHOT_URL',''),'lastPublished':max(e['date'] for e in products+events),'rss':bool(os.getenv('SITE_URL'))}
+    # 实时读取地址：只接受 wss://<host>/live，拒绝端口外的路径、凭据与查询串。
+    ws=os.getenv('COUNT_WS_URL','')
+    if ws:
+        u=urlsplit(ws)
+        if u.scheme!='wss' or not u.hostname or u.username or u.password or u.fragment or u.query or u.path!='/live':
+            raise ValueError('Invalid COUNT_WS_URL')
+    status={**status,'counterUrl':os.getenv('COUNTER_URL',''),'snapshotUrl':os.getenv('COUNT_SNAPSHOT_URL',''),'wsUrl':ws,'lastPublished':max(e['date'] for e in products+events),'rss':bool(os.getenv('SITE_URL'))}
     template=(ROOT/'site/index.template.html').read_text();
     if template.count('/* DATA_START */')!=1 or template.count('/* DATA_END */')!=1: raise ValueError('Invalid template data markers')
     data='/* DATA_START */\nconst rawProducts = '+js(products)+';\nconst rawEvents = '+js(events)+';\nconst monitor = '+js(status)+';\n/* DATA_END */'
     site=os.getenv('SITE_URL','').rstrip('/')
     out=ROOT/'dist'; os.makedirs(out,exist_ok=True)
     page=re.sub(r'/\* DATA_START \*/.*?/\* DATA_END \*/',lambda _:data,template,flags=re.S)
-    (out/'index.html').write_text(finalize_html(page,site+'/',os.getenv('COUNTER_URL',''),os.getenv('COUNT_SNAPSHOT_URL','')) if site else page)
+    (out/'index.html').write_text(finalize_html(page,site+'/',os.getenv('COUNTER_URL',''),os.getenv('COUNT_SNAPSHOT_URL',''),ws) if site else page)
     (out/'.nojekyll').touch(); (out/'status.json').write_text(json.dumps(status,ensure_ascii=False,indent=2))
     (out/'products.json').write_text(json.dumps(products,ensure_ascii=False,indent=2)); (out/'events.json').write_text(json.dumps(events,ensure_ascii=False,indent=2))
     for asset in ('favicon.ico','logo.svg'):

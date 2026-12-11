@@ -30,6 +30,7 @@ jobs:
         env:
           COUNTER_URL: ${{ vars.COUNTER_URL }}
           COUNT_SNAPSHOT_URL: ${{ vars.COUNT_SNAPSHOT_URL }}
+          COUNT_WS_URL: ${{ vars.COUNT_WS_URL }}
           SITE_URL: ${{ vars.SITE_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
       - run: python engine/check_js.py
       - uses: actions/upload-pages-artifact@v3

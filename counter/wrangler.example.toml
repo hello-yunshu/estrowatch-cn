@@ -1,13 +1,64 @@
+# 示例配置：复制为 counter/wrangler.toml 后填入本机真实资源 ID。
+# 本文件只描述结构，不含任何真实账号、令牌或数据库 ID。
 name = "estrowatch-counter"
 main = "worker.mjs"
 compatibility_date = "2025-01-01"
+
 [vars]
-ALLOWED_ORIGIN = "https://hello-yunshu.github.io"
+# 精确来源白名单（只到 origin），逗号分隔。
+ALLOWED_ORIGINS = "https://estrowatch.hey.run"
+WRITE_ENABLED = "true"
+# 实时读取总开关：关闭后 POST 仍正常，仅停止 /live 与广播。
+LIVE_ENABLED = "true"
+# 同时在线连接软上限，超出时拒绝新连接并让前端降级。
+MAX_LIVE = "1000"
+# 旧版裸 UUID 批次 id 兼容窗口，切换完成后设为 false。
+LEGACY_IDS = "false"
+DAILY_WISHES = "100000"
+DAILY_BATCHES = "5000"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "estrowatch-counter"
 database_id = "REPLACE_WITH_D1_ID"
+
+# 全站唯一的 SQLite-backed Durable Object，仅用于实时广播。
+[[durable_objects.bindings]]
+name = "BROADCAST"
+class_name = "WishBroadcaster"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WishBroadcaster"]
+
+# 写：每 IP 每分钟 10 次；读：30 次；建连：20 次。
 [[ratelimits]]
-name = "RATE_LIMIT"
+name = "RL_POST"
 namespace_id = "1001"
 simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "RL_GET"
+namespace_id = "1002"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "RL_CONNECT"
+namespace_id = "1003"
+simple = { limit = 20, period = 60 }
+
+[[routes]]
+pattern = "api.estrowatch.hey.run"
+custom_domain = true
+
+[[routes]]
+pattern = "count.estrowatch.hey.run"
+custom_domain = true
+
+# 隐私：关闭 Workers Logs/请求日志采集，避免留存访问者请求元数据。
+[observability]
+enabled = false
+
+[triggers]
+# 每 5 分钟做一次广播最终一致性补偿；每天 00:10 UTC 清理 7 天前批次明细。
+crons = ["*/5 * * * *", "10 0 * * *"]

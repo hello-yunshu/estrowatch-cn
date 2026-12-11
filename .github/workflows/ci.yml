@@ -22,4 +22,5 @@ jobs:
           SITE_URL: https://example.com/estrowatch-cn/
           COUNTER_URL: https://api.example.com/wishes
           COUNT_SNAPSHOT_URL: https://count.example.com/count.json
+          COUNT_WS_URL: wss://api.example.com/live
       - run: python engine/check_js.py

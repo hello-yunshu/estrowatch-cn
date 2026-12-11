@@ -8,15 +8,17 @@
 | 专业视图 | https://estrowatch.hey.run/professional/ |
 | RSS | https://estrowatch.hey.run/rss.xml |
 | 计数写入 | https://api.estrowatch.hey.run/wishes |
-| 计数快照 | https://count.estrowatch.hey.run/count.json |
+| 实时读取 | wss://api.estrowatch.hey.run/live |
+| 兼容快照 | https://count.estrowatch.hey.run/count.json |
 
 ## 本轮已实现并验证（2026-12-11）
 
 - **计数链路 v2**：批次 id `v2.<UTC小时>.<UUID>`、1 KiB 体积上限、UTF-8 严格解析、幂等重放返回同一结果、同 id 不同数量 409、时钟窗口外 410、每日预算 429（带 `Retry-After`）、限流绑定不可用则失败关闭 503。
 - **D1 原子写入**：单语句 `INSERT … SELECT … WHERE`，触发器累加 `total` 与 `daily_budget`；迁移为增量式，`total` 与历史 `wishes` 保持不变，生产累计数仍为 84。
-- **快照读取**：`count.json` 15 秒边缘缓存，先取 R2（未开通则跳过）再回退 D1，单调不回退、约 15 秒合并发布、ETag 条件请求；`GET /wishes` 仅维护用且 `no-store`。
+- **实时读取**：正式页面用一条 WebSocket（`/live`）取数，Durable Object + Hibernation 承载，空闲连接不占常驻内存；D1 提交成功后广播 `{type:"count",count,updatedAt}`，最多每秒一次，尾批由一次性 Alarm 补发，旧值不覆盖新值，无变化不广播；广播失败不影响写入结果，由后续写入或 5 分钟 cron 补偿。
+- **降级与兼容**：`count.json` 保留 15 秒边缘缓存（命中不消耗 D1，未命中且限流不可用则失败关闭），正式页面不再轮询它；实时连接持续失败时前端才退回 180 秒一次、每会话最多 5 次的降级读取。
 - **前端集成**：复用定稿模板；计数数字改为自托管 NumberFlow（固定版本 0.5.12、MIT、无 CDN），自动快照更新约 450 ms 滚动，手动点击仍为 165 ms 按钮回弹 + 190 ms 胶囊弹振 + 最多 12 颗粒子，圆环每 20 次满圈并保留 370 ms 底座弹跳与 520 ms 六星彩蛋。
-- **休眠与调度**：读取间隔 15 s / 30 s / 60 s，10 分钟无操作停止（单一可取消定时器 + 截止时间双重校验），隐藏标签页或离线即停，重新交互/可见/联网恢复；最短读取间隔 15 秒，失败退避上限 5 分钟。
+- **连接生命周期**：0–2 分钟远端值即时应用，2–5 分钟合并为最多 30 秒一次，5–10 分钟最多 60 秒一次，10 分钟无操作主动断开且不重连；隐藏标签页、离线、`pagehide` 立即断开，重新交互/回到前台/联网恢复重新连接并取最新值。重连为指数退避 + 抖动（最短 1 秒、上限 60 秒），无应用层心跳；同源多标签页用 Web Locks + BroadcastChannel 共享一条连接，不支持时降级为各自连接。
 - **隐私**：Worker `observability.enabled=false`（不采集请求日志），IP 仅作 60 秒限流键；页面无 Cookie、无统计、无第三方请求；页脚有隐私说明与「清除本地记录」，本地仅写 `ew-*` 键。
 - **监测质量**：巨潮按公告日期剔除窗口外结果并记录原因；「伊尔」等泛词需药品语境共现；拒绝记录带 `reason` 上限 400 条；药监局/药审中心/CTR 拦截时标记 `needs_manual` 提示人工核验。
 - **证据分离**：Lenzetto 当前状态由「已在国内上市销售」改为「报道称已开售」，明确区分「获批记录（HJ20250109）／补充申请受理（JYHB2600570）／媒体报道可预约／实际医院供货」四种证据强度。
@@ -25,12 +27,14 @@
 
 | 项 | 结果 |
 | --- | --- |
-| Worker 单元测试（真实 SQLite，`node:sqlite`） | 14 项通过 |
+| Worker 单元测试（真实 SQLite，`node:sqlite`） | 24 项通过（含 DO 广播节流、尾批 Alarm、写入关闭幂等确认、`/live` 握手校验、`count.json` 缓存与限流降级） |
+| 本地 wrangler + workerd 集成测试（隔离 D1 与 DO，不写生产） | 21 项通过：首同步、广播、节流 ≤1/s、尾批不丢、幂等不重播、来源校验、握手校验、客户端消息断开、重连取最新值、软上限 503、连接/写入限流 429、日预算 429 不落库、冷启动与休眠恢复强制回源 D1 |
+| 前端实时生命周期（真实 Chromium + 真实构建产物） | 12 项通过：首同步、广播不触发点击反馈、500 次连击计数与批次 ≤100、10 分钟断开且不重连、交互唤醒、后台断开/前台重连、退避限速、降级读取上限、双标签页共享一条连接并接管、CSP 不拦截 wss |
 | Python 监测与数据测试 | 25 项通过 |
 | 构建 + `node --check` + CSP 哈希 | 通过（`finalize_html.py` 计算内联脚本 sha256） |
-| DOM 交互验证（jsdom + 真实模板 + 真实 NumberFlow） | 34 项通过：点击 +1、6.2 s 合并提交、ACK 结算、20 次满圈彩蛋、2 s 收回、快照自动更新不触发粒子、`credentials:omit`/`no-referrer`、外链 `noopener` |
+| DOM 交互验证（jsdom + 真实模板 + 真实 NumberFlow） | 历史 34 项（基于轮询传输，本轮已由上面的 Chromium 实时用例替代，未再运行） |
 | 布局验证（真实 Chromium） | 320/360/390/420/480/600/768/800/1024/1440px 明暗抽样：无横向溢出、胶囊不裁切、插画与按钮不重叠；`9999/12345/1286032/128600000/1234567890123` 五档数字均不撑宽胶囊 |
-| 线上 | `GET /wishes` → `{"count":84}`；`GET /count.json` → `{"count":84,…}`；Worker v2 已部署两处自定义域，cron 已注册 |
+| 线上 | 待本次部署后复核（见文末「本轮变更」）：`GET /wishes`、`GET /count.json`、`wss://api.estrowatch.hey.run/live` |
 | 线上真实浏览器 | Chromium 加载 `https://estrowatch.hey.run/`：NumberFlow 渲染 84、胶囊 72px、宽屏按钮 60px 高、canonical 与 CSP（含 `api.`/`count.`）正确、无自有脚本报错、页面不发写请求；随后 3 个无效写入探测（错误 id 400、过期小时 410、超额 400）后总数仍为 84 |
 
 ## 覆盖与限制
@@ -38,7 +42,8 @@
 - 国家药监局（412）、药审中心（202）、药物临床试验登记与信息公示平台（202）对脚本返回验证页，只记录 `blocked` 且 `needs_manual`，需浏览器人工核验，不声称全面覆盖。
 - 上海阳光医药采购网仅国内网络可访问；Actions 为海外 IP，返回 403。需补国内挂网公告时在本机跑一次 `engine/watch.py`。
 - 日期窗口逐段回填，部分结果缩小窗口；单日超过分页上限需人工补查。失败保留旧事实。
-- **R2 未开通**：Cloudflare 返回 `10042 Please enable R2 through the Cloudflare Dashboard`，需账号所有者控制台确认；当前快照由 D1 + 边缘缓存承担。
+- **R2 已移除**：快照不再依赖 R2，`count.json` 直接读 D1 + 15 秒边缘缓存；旧页面的轮询仍在，但正式页面已改为 WebSocket。
+- **免费额度是共享的**：Workers 请求、DO 请求与时长、D1 读写、Alarm 与重连都计入同一账户额度，并与账户内其他项目共用。实时连接是新增成本项，额度不足时应先关 `LIVE_ENABLED` 或调低 `MAX_LIVE`，而不是改动数据。
 - 速率限制无法彻底阻止机器人；未确认的点击在关闭标签页后可能丢失（已用 `sessionStorage` 队列降低概率）。
 - AI 默认关闭且 Actions 禁用；本机独占锁与调用前预算记录，不提供跨机器金额硬保证，需供应商硬限额。
 - Cloudflare 已代理 `estrowatch.hey.run` 并开启了 Web Analytics 自动注入；当前 CSP 会拦截其脚本（第三方请求不发生，控制台有 2 条提示）。彻底关闭需在 Cloudflare 控制台操作，当前 API 令牌无该权限。

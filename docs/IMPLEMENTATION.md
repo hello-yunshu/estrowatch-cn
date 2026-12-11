@@ -8,7 +8,8 @@
 | `engine/build.py` | 注入 `data/*.json`、写入 canonical/OG、生成专业视图与 RSS/CSV，复制自托管依赖 |
 | `engine/finalize_html.py` | 发布门禁：拒绝预览态、按实际内联脚本计算 CSP sha256、注入 canonical/OG |
 | `engine/watch.py` | 公开来源发现，只写候选与状态，不发布事实 |
-| `counter/worker.mjs` | 许愿计数 Worker（`POST /wishes`、`GET /count.json`、cron 清理） |
+| `counter/worker.mjs` | 计数 Worker（`POST /wishes`、`GET /live` WebSocket、兼容 `GET /count.json`、cron 补偿与清理） |
+| `counter/broadcaster.mjs` | 全局 `WishBroadcaster` Durable Object：只缓存汇总值与节流状态，负责实时广播与尾批 Alarm |
 | `counter/migrations/0002_v2_batches.sql` | 增量迁移：批次表、日预算表、原子累加触发器 |
 | `counter/test_worker.mjs` | 基于 `node:sqlite` 的真实 SQL 测试，不触网、不碰生产库 |
 | `assets/vendor/number-flow.js` | 自托管 NumberFlow 0.5.12（MIT），esbuild 打包为 IIFE |
@@ -18,7 +19,7 @@
 1. 前端把点击累加进 `unsent`，6.2 秒静默或满 100 次合并成一个批次 `{id, amount}` 提交；`id = v2.<UTC整点小时>.<UUIDv4>`，同一批次重试时复用同一 id。
 2. Worker 校验体积（≤1 KiB）、UTF-8 严格性、id 形态与时钟窗口（≤+1 小时、≤3 小时迟到），随后用一条 `INSERT … SELECT … WHERE NOT EXISTS(同 id) AND 当日预算足够 … ON CONFLICT(id) DO NOTHING` 完成判定，`batch()` 取 `meta.changes` 判断是否真正插入。
 3. 触发器在同一事务内累加 `total` 与 `daily_budget`，因此重放不会重复累计；同 id 不同数量返回 409，窗口外返回 410，预算耗尽返回 429。
-4. 响应返回最新累计数；前端用它结算 `confirmed`，把待确认部分归零。快照读取（`/count.json`）只做追赶，不推进圆环、不触发彩蛋。
+4. 响应返回最新累计数；前端用它结算 `confirmed`，把待确认部分归零。实时推送与兼容快照都只做追赶，不推进圆环、不触发彩蛋；推送先于 ACK 时暂存，等 ACK 结算后再应用，避免同一批次被重复相加。
 
 ## 前端状态机
 
