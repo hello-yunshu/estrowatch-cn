@@ -175,7 +175,7 @@ async function harness(options = {}) {
     wake:()=>{const now=performance.now(),was=now-lastActivity>=SLEEP_MS;if(was||(liveBlocked&&now>=liveRetryAt))resetLiveBudget();lastActivity=now;armSleep();},
     armSleep:()=>{},
     get generation(){return generation},
-    get now(){return now},
+    get now(){return performance.now()},
     diagnostics:()=>({want:wantLive(),can:canRead(),awake:awake(),wsUrl,snapshotUrl,idle:idleFor(),hidden:document.hidden,online:navigator.onLine,liveWs,liveTimer}),
     wirePress,bindWish,flushWish,connectLive,scheduleLive,startDegrade,pollOnce,closeLive,
     stopDegrade,markStable,wantConnection,wakeLive,flushHaptic,nativeTap,mountNativeSwitch,
@@ -208,6 +208,7 @@ async function harness(options = {}) {
 
   return {
     api, button, advance, timers, timerCalls, sockets, channels, fetchCalls, votes, document, window,
+    now: () => now,
     emitDocument(type) { for (const fn of docListeners.get(type) || []) fn({}); },
     emitWindow(type) { for (const fn of winListeners.get(type) || []) fn({}); },
     pointer(type, id = 1, extra = {}) {
@@ -353,7 +354,9 @@ test('continuous failures have a finite WS budget and at most five degraded poll
   h.api.connectLive();
   await flushMicrotasks();
   for (let round = 0; round < 8; round++) {
-    h.api.wake(); // explicit activity keeps this simulated active tab awake
+    // Keep the same failure phase awake. Calling the real wake path after the
+    // cooldown would intentionally start a new phase and reset degradeUsed.
+    h.api.lastActivity = h.now();
     if (h.api.liveWs) h.api.liveWs.onclose?.({});
     await h.advance(70000);
     await flushMicrotasks();
