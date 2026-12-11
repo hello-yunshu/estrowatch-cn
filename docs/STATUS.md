@@ -31,6 +31,7 @@
 | DOM 交互验证（jsdom + 真实模板 + 真实 NumberFlow） | 34 项通过：点击 +1、6.2 s 合并提交、ACK 结算、20 次满圈彩蛋、2 s 收回、快照自动更新不触发粒子、`credentials:omit`/`no-referrer`、外链 `noopener` |
 | 布局验证（真实 Chromium） | 320/360/390/420/480/600/768/800/1024/1440px 明暗抽样：无横向溢出、胶囊不裁切、插画与按钮不重叠；`9999/12345/1286032/128600000/1234567890123` 五档数字均不撑宽胶囊 |
 | 线上 | `GET /wishes` → `{"count":84}`；`GET /count.json` → `{"count":84,…}`；Worker v2 已部署两处自定义域，cron 已注册 |
+| 线上真实浏览器 | Chromium 加载 `https://estrowatch.hey.run/`：NumberFlow 渲染 84、胶囊 72px、宽屏按钮 60px 高、canonical 与 CSP（含 `api.`/`count.`）正确、无自有脚本报错、页面不发写请求；随后 3 个无效写入探测（错误 id 400、过期小时 410、超额 400）后总数仍为 84 |
 
 ## 覆盖与限制
 
@@ -40,6 +41,7 @@
 - **R2 未开通**：Cloudflare 返回 `10042 Please enable R2 through the Cloudflare Dashboard`，需账号所有者控制台确认；当前快照由 D1 + 边缘缓存承担。
 - 速率限制无法彻底阻止机器人；未确认的点击在关闭标签页后可能丢失（已用 `sessionStorage` 队列降低概率）。
 - AI 默认关闭且 Actions 禁用；本机独占锁与调用前预算记录，不提供跨机器金额硬保证，需供应商硬限额。
+- Cloudflare 已代理 `estrowatch.hey.run` 并开启了 Web Analytics 自动注入；当前 CSP 会拦截其脚本（第三方请求不发生，控制台有 2 条提示）。彻底关闭需在 Cloudflare 控制台操作，当前 API 令牌无该权限。
 - 许可证待维护者决定。
 
 ## 资料口径（2026-12-11）

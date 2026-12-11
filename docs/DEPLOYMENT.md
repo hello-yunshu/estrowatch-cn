@@ -94,7 +94,9 @@ npx wrangler@4 tail                   # 临时看日志（默认不采集日志�
 npx wrangler@4 d1 execute estrowatch-counter --remote --command "DELETE FROM batches; DELETE FROM wishes; UPDATE total SET count=0; DELETE FROM daily_budget"
 ```
 
-迁移开关：`LEGACY_IDS=true` 期间同时接受旧版裸 UUID 批次 id，用于旧缓存页面过渡；全量切换完成并观察数日后改为 `false` 再部署。
+迁移开关：`LEGACY_IDS=true` 期间同时接受旧版裸 UUID 批次 id（按服务端当前小时记录），用于旧缓存页面过渡。新页面已全部发送 `v2.<小时>.<UUID>`；建议 2026-12-14 之后改为 `false` 再部署，避免旧缓存页面写入被拒。
+
+已存在的 Cloudflare 侧注入：域名经 Cloudflare 代理，区域开启了 Web Analytics，Cloudflare 会在 HTML 里注入 `cloudflareinsights.com/beacon.min.js`。当前 CSP 只允许本站脚本与内联哈希，因此注入片段被拦截、第三方请求不会发生（控制台会有两条 CSP 提示）。如需彻底消除提示，在 Cloudflare 控制台 Web Analytics 中移除该站点或关闭自动注入；不建议为此放宽 `script-src`。
 
 回滚：`npx wrangler@4 deployments`（Cloudflare 控制台「Deployments」可一键回滚上一版本）；网站回滚在 GitHub 上 revert 后重跑 Publish Pages。
 
