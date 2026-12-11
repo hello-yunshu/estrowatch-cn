@@ -88,5 +88,35 @@
     "ref": "CTR20263332",
     "url": "https://www.pharnexcloud.com/data/lcsy_f34abf5b67f9f084178ae149367ed9ae.html",
     "eventId": "seed-spray"
+  },
+  {
+    "id": "lenzetto",
+    "n": "Lenzetto",
+    "c": "Gedeon Richter",
+    "type": "喷雾剂",
+    "color": "spray",
+    "s": "补充申请已受理",
+    "next": "等待审评进展",
+    "date": "2026.10.26",
+    "desc": "Gedeon Richter 的雌二醇透皮喷雾剂补充申请获药审中心受理，受理号 JYHB2600570（5.1 类）。",
+    "e": "第三方转录 CDE 受理信息，原始受理条目待核。",
+    "ref": "JYHB2600570",
+    "url": "https://finance.sina.com.cn/stock/aigc/xysl/2026-10-26/doc-iniwpmtv9249332.shtml",
+    "eventId": "lenzetto-supplement-2026-10-26"
+  },
+  {
+    "id": "lenzetto",
+    "n": "Lenzetto",
+    "c": "Gedeon Richter",
+    "type": "喷雾剂",
+    "color": "spray",
+    "s": "已在国内上市销售",
+    "next": "核实各省挂网与医院实际可及性",
+    "date": "2026.11.10",
+    "desc": "保仕静（Lenzetto）已在中国开售，京东自营门诊可预约，定价 328 元/盒（56 喷）。",
+    "e": "行业媒体报道，报道日 2026-11-10；上市日期未见官方披露。",
+    "ref": "行业报道 2026-11",
+    "url": "https://mp.weixin.qq.com/s?__biz=MjM5NDYwMzA4MA==&mid=2650503500&idx=1&sn=722c36de1d94a1a0bd7658f268018f55",
+    "eventId": "lenzetto-supply-2026-11-10"
   }
 ]

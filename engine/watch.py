@@ -223,8 +223,10 @@ def main():
     save('state',state); save('candidates',candidates)
     ai=llm_triage(config,state,candidates,today); save('state',state); save('candidates',candidates)
     last=max(e['date'] for e in products+events)
-    ok=sum(x['state']=='ok' for x in status.values()); blocked=sum(x['state']=='blocked' for x in status.values())
-    summary=f"{ok}/{len(status)} 来源检查成功"+(f"，{blocked} 个官方来源受验证页限制" if blocked else '')
+    probes={s['id'] for s in config.get('official_probes',[])}
+    checks=[v for k,v in status.items() if k not in probes]
+    ok=sum(v['state']=='ok' for v in checks); blocked=sum(1 for k,v in status.items() if k in probes and v['state']=='blocked')
+    summary=f"{ok}/{len(checks)} 个监测来源正常"+(f"；{blocked} 个官方站点需人工核验" if blocked else '')
     save('status',{'lastRun':dt.datetime.now(CN).isoformat(timespec='minutes'),'lastPublished':last,'summary':summary,'sources':status,'llm':ai,'rss':bool(os.getenv('SITE_URL'))})
 if __name__=='__main__':
     lock=DATA/'.watch.lock'
