@@ -28,8 +28,9 @@ EstroWatch CN 是一个独立的公开信息追踪项目，关注雌激素产品
 - 全站许愿计数用 Cloudflare Worker + D1：单语句原子写入、批次幂等、每 IP 限流与每日预算。
 - 实时更新用一条 WebSocket（Durable Object + Hibernation）：D1 提交成功后广播最新汇总值，最多每秒一次；连接空闲时休眠，10 分钟无操作自动断开。
 - 数字滚动使用自托管 [NumberFlow](https://github.com/barvian/number-flow) 固定版本（MIT，见 `assets/vendor/number-flow.LICENSE.md`），不引用任何第三方 CDN。
-- 页面无 Cookie、无统计脚本、无外部请求；请求一律 `credentials: omit` + `no-referrer`，Worker 不采集日志、不落盘 IP。实时连接只下发 `{type,count,updatedAt}`，不含任何访客标识；CSP 只精确放行既有的 `api.` 与 `count.` 端点。
+- 页面无 Cookie、无统计脚本、无外部请求；`fetch` 一律 `credentials: omit` + `no-referrer`，Worker 不采集日志、不落盘 IP。实时连接只下发 `{type,count,updatedAt}`，不含任何访客标识（浏览器不允许给 WebSocket 加 `credentials`，所以这里只能说「握手不带 Cookie 以外的凭据」，本项目本身也不签发 Cookie）；CSP 只精确放行既有的 `api.` 与 `count.` 端点。
 - 10 分钟无操作后停止自动读取与动画；重新交互或回到前台即恢复。
+- 许愿按钮不画浏览器默认的蓝色焦点环，键盘 Tab 仍保留玫瑰色焦点提示；支持振动的设备上普通点击轻震 8 ms，第 20 次满圈 25 ms，`prefers-reduced-motion` 下完全不震。
 
 ### 一起完善
 

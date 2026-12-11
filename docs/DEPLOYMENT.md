@@ -22,7 +22,7 @@
 1. push 到 main → `CI` 运行测试、构建与 JS 语法检查。
 2. 若 `PAGES_ENABLED=true`，`Publish Pages` 在 CI 或 Watch 成功后自动重建并部署（只读检出 main，不使用 PR 产物）。
 3. 需要立即发布：Actions → Publish Pages → Run workflow。
-4. 改动了 `counter/worker.mjs`：在 `counter/` 目录执行 `npx wrangler@4 deploy`（与网站发布相互独立）。
+4. 改动了 `counter/` 下任一 `.mjs`（入口是 `index.mjs`）：在 `counter/` 目录执行 `npx wrangler@4 deploy`（与网站发布相互独立）。
 
 `dist/` 是生成物，不提交；页面由 `site/index.template.html` + `data/*.json` 构建，`engine/finalize_html.py` 负责 CSP 哈希与 canonical/OG。
 
@@ -76,11 +76,12 @@ python engine/check_js.py
 
 - 写入：`POST /wishes`，body `{"id":"v2.<UTC小时>.<UUIDv4>","amount":1..100}`；同一 id 重复提交返回同一结果（幂等），同 id 不同 amount 返回 409，过期 id 返回 410。
 - 读取（正式页面）：`GET /live` 升级为 WebSocket，连接后立即收到 `{"type":"count","count":…,"updatedAt":…}`，之后每次 D1 提交成功都会广播同一结构（最多每秒一次，尾批由 DO Alarm 补发）。WS 只读，不接受任何上行消息。
-- 读取（兼容/降级）：`GET /count.json` 返回 `{"count":…,"updatedAt":…}`，15 秒缓存，命中缓存不消耗 D1；`GET /wishes` 仅作维护查询，`no-store`。
+- 读取（兼容/降级）：`GET /count.json` 返回 `{"count":…,"updatedAt":…}`，15 秒边缘缓存，命中缓存只省 D1 读取——**Worker 请求与读取限流额度已经付出**，所以所有公开读取路径都先过 `RL_GET`；`GET /wishes` 仅作维护查询，`no-store`。
 - 原子性：D1 单语句 `INSERT … SELECT … WHERE 未存在 AND 当日预算足够 ON CONFLICT DO NOTHING`，触发器累加总数与当日账本，重复请求不重复累计。
 - 防滥用：每 IP 每分钟 10 次写入（`RL_POST`）、30 次读取（`RL_GET`）、20 次建连（`RL_CONNECT`）；每日上限 `DAILY_WISHES=100000`、`DAILY_BATCHES=5000`，超额返回 429 与 `Retry-After`。限流按 IP 分桶、区域性近似，不能当作全站原子硬预算。
 - 实时软上限：`MAX_LIVE=1000`，超出后新连接返回 503 + `Retry-After`，前端自动降级；`LIVE_ENABLED=false` 可单独关闭实时读取，不影响 D1 写入。
-- 每日 00:10 UTC 清理 7 天前的批次记录（`cron`），总数不受影响。
+- 每日 00:10 UTC 清理 7 天前的批次与旧版 `wishes` 明细（`cron`）：单轮最多 5×1000 行分批删除，能跟上每天最多 5000 批的新增；只删过期明细，不减少 `total`，也不破坏仍在窗口内的幂等记录。
+- `LIVE_ENABLED=false` 时写入路径完全跳过 DO RPC 与 Alarm（省额度），`/live` 直接 503 + `Retry-After: 60`；每 5 分钟的 `cron` 仍会走一次 DO，让它关闭残留连接、清掉待发 Alarm，并把缓存标记为需要重新对齐。重新开启后第一个连接强制回源 D1。
 - 允许来源：`https://estrowatch.hey.run`、`https://hello-yunshu.github.io`（只到 origin）。
 
 日常操作（在 `counter/` 目录）：
@@ -88,7 +89,7 @@ python engine/check_js.py
 ```sh
 npx wrangler@4 d1 execute estrowatch-counter --remote --command "SELECT count FROM total"
 npx wrangler@4 d1 execute estrowatch-counter --remote --command "SELECT day,wishes,batches FROM daily_budget ORDER BY day DESC LIMIT 5"
-npx wrangler@4 deploy                 # 改完 worker.mjs / 变量后重新部署（首次会创建 WishBroadcaster 的 SQLite 类）
+npx wrangler@4 deploy                 # 改完 counter/*.mjs / 变量后重新部署（入口是 index.mjs；首次会创建 WishBroadcaster 的 SQLite 类）
 npx wrangler@4 tail                   # 临时看日志（默认不采集日志，见下）
 ```
 
@@ -110,13 +111,15 @@ npx wrangler@4 d1 execute estrowatch-counter --remote --command "DELETE FROM bat
 
 - 只有一个全局实例 `WishBroadcaster`（`idFromName('global')`），SQLite-backed，用 `new_sqlite_classes` 迁移创建，tag `v1`。
 - 它不存计数真值，只缓存最近一次已知值、广播节流状态和待播标记；冷启动、休眠恢复或重新部署后，第一个连接会强制回读一次 D1。
+- 入口类必须 `extends DurableObject`（来自 `cloudflare:workers`）并调用 `super(ctx, env)`：Worker 侧用 `stub.publish()` / `stub.snapshot()` 直接做 RPC，不继承基类时这类调用在真实运行时不可靠（本地 mock 测不出来）。核心逻辑放在 `broadcast-core.mjs`，Node 单测直接测它；入口类与 RPC 用真实 workerd 验证。
+- 一处 `UPDATE` 完成「单调合并 + 待播重算」：`count=MAX(已知, 新值)`、`emitted` 记录「最后已广播值」。`align()` 等 D1 返回后必须重新读状态再用单语句合并，绝不会拿旧快照写回；若发现已知值 ≠ 已广播值，立即补播——否则后续 `publish()` 会以「同值」跳过，客户端永远停在旧值。
 - WebSocket 用 Hibernation API（`ctx.acceptWebSocket` / `getWebSockets` / `webSocketMessage` / `webSocketClose` / `webSocketError`），空闲连接不占常驻内存，也没有常驻定时器；补发用一次性 Alarm。
 - `/live` 只放在 Worker 里做 Origin / 方法 / Upgrade / 限流校验，再带 `x-ew-live` 内部门闩转发给 DO；DO 没有公网路由，普通客户端无法直接调用广播。
 - `/count.json` 保留为旧页面兼容与降级接口，已移除 R2 依赖（不再需要开通 R2，也没有 `SNAPSHOT` 绑定）。
 
 ### 部署顺序
 
-1. 先部署 Worker（`counter/` 下 `npx wrangler@4 deploy`），确认 `GET /count.json` 与 `wss://api.estrowatch.hey.run/live` 可用——此时旧页面仍按 HTTP 轮询工作，不感知变化。
+1. 先部署 Worker（`counter/` 下 `npx wrangler@4 deploy`），确认 `GET /count.json`、`GET /wishes` 与 `wss://api.estrowatch.hey.run/live` 可用——后台始终先向后兼容，旧页面不会察觉。
 2. 再推送前端（含 `COUNT_WS_URL` 变量）触发 Pages 发布，新页面才开始走 WebSocket。
 3. 确认线上正常后，旧 `/count.json` 逻辑已不在关键路径，无需额外清理。
 

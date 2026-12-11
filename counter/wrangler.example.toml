@@ -1,7 +1,7 @@
 # 示例配置：复制为 counter/wrangler.toml 后填入本机真实资源 ID。
 # 本文件只描述结构，不含任何真实账号、令牌或数据库 ID。
 name = "estrowatch-counter"
-main = "worker.mjs"
+main = "index.mjs"
 compatibility_date = "2025-01-01"
 
 [vars]

@@ -3,7 +3,8 @@
 // GET  /live      WebSocket upgrade -> {type:"count",count,updatedAt} pushes
 // GET  /count.json legacy snapshot (edge cached), NOT polled by the live page
 // GET  /wishes    maintenance / diagnostics only
-export { WishBroadcaster } from './broadcaster.mjs';
+// Durable Object 入口类在 index.mjs 里导出——不要在这里 re-export，否则 Node 单测会被
+// cloudflare:workers 协议打断（详见 index.mjs 的注释）。
 
 const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})/i;
 const CACHE_TTL = 15;
@@ -95,7 +96,11 @@ function broadcaster(env) {
   }
 }
 
-async function publish(env, count, updatedAt) {
+async function publish(env, count, updatedAt, force = false) {
+  // 实时关闭时写入路径连 RPC 都不发：省掉 DO 请求与 Alarm 写入，DO 侧另有二次门闩。
+  // 例外是低频 cron（force=true）：需要它去通知 DO 关闭残留连接、清掉待发 Alarm，
+  // 否则关闭前建立的连接会一直挂着。每轮 cron 只花一次 DO 请求。
+  if (!force && String(env.LIVE_ENABLED || 'true') === 'false') return false;
   const stub = broadcaster(env);
   if (!stub || !Number.isSafeInteger(count)) return false;
   try {
@@ -232,6 +237,10 @@ async function countJson(request, env, ctx) {
   const allow = originsOf(env);
   if (origin && !allow.includes(origin)) return json({ error: 'origin' }, 403, { Vary: 'Origin' });
   const key = request.headers.get('CF-Connecting-IP') || 'unknown';
+  // 所有公开读取都先过限流：命中边缘缓存同样消耗 Worker 请求，不能当成免额度路径。
+  const ok = await limited(env.RL_GET, key);
+  if (ok === false) return json({ error: 'rate limit' }, 429, { Vary: 'Origin', 'Retry-After': '60' });
+  if (ok === null) return json({ error: 'rate limit unavailable' }, 503, { Vary: 'Origin', 'Retry-After': '30' });
 
   // 缓存键显式带上来源：边缘缓存不按 Vary 分变体，避免把 A 来源的 ACAO 发给 B 来源。
   const cacheKey = new Request(new URL(request.url).origin + '/count.json?o=' + encodeURIComponent(origin || '-'), {
@@ -241,13 +250,8 @@ async function countJson(request, env, ctx) {
   try {
     hit = await caches.default.match(cacheKey);
   } catch {}
-  // 边缘缓存命中不产生 D1 读取，先给缓存再算限流，省额度也少打扰正常读者。
+  // 命中缓存只省 D1 读取，Worker 请求与限流额度已经付出。
   if (hit) return hit;
-
-  const ok = await limited(env.RL_GET, key);
-  if (ok === false) return json({ error: 'rate limit' }, 429, { Vary: 'Origin', 'Retry-After': '60' });
-  // 缓存未命中且限流绑定不可用：不查 D1，直接失败关闭，避免绕过限流消耗数据库。
-  if (ok === null) return json({ error: 'rate limit unavailable' }, 503, { Vary: 'Origin', 'Retry-After': '30' });
 
   let count = null;
   try {
@@ -280,14 +284,33 @@ async function countJson(request, env, ctx) {
   return res;
 }
 
+// 分批清理：每日最多新增 5,000 批，单轮可删 5×1000 批，能追上增量且写入量有限。
+// 只删过期明细（含旧版 wishes 明细），累计总数不受影响；4 小时幂等窗口早已过去。
+const CLEAN_LOOPS = 5;
+const CLEAN_LIMIT = 1000;
 async function cleanup(env) {
   const cutoff = Date.now() - 7 * 24 * HOUR;
+  let removed = 0;
   try {
-    await env.DB.prepare('DELETE FROM batches WHERE id IN (SELECT id FROM batches WHERE created < ?1 LIMIT 2000)')
-      .bind(cutoff)
-      .run();
+    for (let i = 0; i < CLEAN_LOOPS; i++) {
+      const out = await env.DB.prepare(
+        'DELETE FROM batches WHERE id IN (SELECT id FROM batches WHERE created < ?1 LIMIT ?2)'
+      )
+        .bind(cutoff, CLEAN_LIMIT)
+        .run();
+      const changes = Number(out?.meta?.changes || 0);
+      removed += changes;
+      if (changes < CLEAN_LIMIT) break;
+    }
+    for (let i = 0; i < CLEAN_LOOPS; i++) {
+      const out = await env.DB.prepare('DELETE FROM wishes WHERE id IN (SELECT id FROM wishes WHERE created < ?1 LIMIT ?2)')
+        .bind(cutoff, CLEAN_LIMIT)
+        .run();
+      if (Number(out?.meta?.changes || 0) < CLEAN_LIMIT) break;
+    }
     await env.DB.prepare('DELETE FROM daily_budget WHERE day < ?1').bind(new Date(cutoff).toISOString().slice(0, 10)).run();
   } catch {}
+  return removed;
 }
 
 export default {
@@ -342,9 +365,10 @@ export default {
     ctx.waitUntil(
       (async () => {
         // 低频最终一致性：写入路径已经即时广播，这里只补发漏掉的尾批。
+        // force=true：即使实时被关闭也要走一次 DO，让它关闭残留连接并清掉待发 Alarm。
         try {
           const count = await readCount(env);
-          if (count !== null) await publish(env, count);
+          if (count !== null) await publish(env, count, undefined, true);
         } catch {}
         if (event.cron === '10 0 * * *') await cleanup(env);
       })()

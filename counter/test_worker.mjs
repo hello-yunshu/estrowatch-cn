@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import worker,{WishBroadcaster} from './worker.mjs';
+import worker from './worker.mjs';
+import {WishBroadcastCore, LIVE_THROTTLE_MS} from './broadcast-core.mjs';
 
 const ROOT=new URL('../',import.meta.url);
 const schema=readFileSync(new URL('counter/schema.sql',ROOT),'utf8');
@@ -117,11 +118,22 @@ test('无真实限流绑定 fail closed',async()=>{
   assert.equal(db.total(),84);
 });
 
-test('WRITE_ENABLED=false 拒绝新写入，已接受批次仍可确认',async()=>{
+test('WRITE_ENABLED=false 拒绝新写入，但已接受批次重放仍返回 ACK 且不双增',async()=>{
   const db=new DB(84);const batch={id:id(),amount:2};
   await worker.fetch(post(batch),env(db),ctx);
+  assert.equal(db.total(),86);
   const closed=env(db,{WRITE_ENABLED:'false'});
-  assert.equal((await worker.fetch(post({id:id(),amount:1}),closed,ctx)).status,503);
+  // 客户端可能因 ACK 丢失而用原 ID 重提：必须原地确认，否则会永远卡在 inFlight。
+  const replay=await worker.fetch(post(batch),closed,ctx);
+  assert.equal(replay.status,200,'已接受批次的重放必须返回 ACK');
+  assert.equal((await replay.json()).count,86);
+  assert.equal(db.total(),86,'重放不得再增加计数');
+  // 同 ID 不同数量仍是冲突，不能被当成成功。
+  assert.equal((await worker.fetch(post({...batch,amount:3}),closed,ctx)).status,409);
+  // 未接受过的新批次：明确关闭并给重试秒数。
+  const fresh=await worker.fetch(post({id:id(),amount:1}),closed,ctx);
+  assert.equal(fresh.status,503);
+  assert.equal(fresh.headers.get('Retry-After'),'60');
   assert.equal(db.total(),86);
 });
 
@@ -168,16 +180,24 @@ test('count.json 无 R2 时回退 D1，带 15 秒缓存与 CORS',async()=>{
   await settle();
 });
 
-test('count.json 边缘缓存命中时不查 D1、也不消耗读取限流',async()=>{
+test('count.json 缓存命中不读 D1，但仍先扣读取限流',async()=>{
   const cached=new Response(JSON.stringify({count:999}),{headers:{'Content-Type':'application/json'}});
   const saved=globalThis.caches;
   globalThis.caches={default:{async match(){return cached.clone()},async put(){throw Error('should not cache')}}};
   try{
     const db={prepare(){throw Error('D1 must not be touched on a cache hit')},async batch(){throw Error('no')}};
-    const e=env(db,{RL_GET:{limit:async()=>{throw Error('limit must not be consumed on a cache hit')}}});
+    let calls=0;
+    const e=env(db,{RL_GET:{limit:async()=>{calls++;return{success:true}}}});
     const r=await worker.fetch(new Request('https://count.estrowatch.hey.run/count.json',{headers:{Origin:ORIGIN}}),e,ctx);
     assert.equal(r.status,200);
     assert.equal((await r.json()).count,999);
+    assert.equal(calls,1,'缓存命中同样消耗 Worker 请求，必须计入读取限流');
+    const blocked=await worker.fetch(
+      new Request('https://count.estrowatch.hey.run/count.json',{headers:{Origin:ORIGIN}}),
+      env(db,{RL_GET:{limit:async()=>({success:false})}}),
+      ctx
+    );
+    assert.equal(blocked.status,429,'限流命中时不得把缓存内容当免费额度返回');
   }finally{globalThis.caches=saved}
 });
 
@@ -234,10 +254,12 @@ test('并发同 ID 不双增',async()=>{
   assert.equal(db.total(),10);
 });
 
-// ---- Durable Object 广播单元测试：真 SQL、真节流、真 Alarm（node:sqlite 代 D1 与 DO SQLite） ----
+// ---- 广播核心单元测试：真 SQL、真节流、真 Alarm（node:sqlite 代 D1 与 DO SQLite 存储） ----
+// 生产入口类 WishBroadcaster 继承 cloudflare:workers 的 DurableObject，Node 无法解析该协议；
+// 这里测的是与运行时无关的同一份核心逻辑，入口类/RPC/101 由真实 workerd 集成测试覆盖。
 class DoCtx{
   constructor(){this.db=new DatabaseSync(':memory:');this.sockets=[];this.alarm=null}
-  blockConcurrencyWhile(fn){fn()}
+  blockConcurrencyWhile(fn){const p=fn();if(p&&typeof p.catch==='function')this.pending=p;return p}
   get storage(){return this._storage||(this._storage={
     sql:{exec:(sql,...p)=>{
       const stmt=this.db.prepare(sql);
@@ -246,6 +268,7 @@ class DoCtx{
     }},
     getAlarm:async()=>this.alarm,
     setAlarm:async(t)=>{this.alarm=Number(t);return true},
+    deleteAlarm:async()=>{this.alarm=null},
   })}
   getWebSockets(){return this.sockets}
   acceptWebSocket(ws){this.sockets.push(ws)}
@@ -253,67 +276,220 @@ class DoCtx{
 const fakeSocket=()=>({sent:[],closed:null,send(m){this.sent.push(JSON.parse(m))},close(code,reason){this.closed={code,reason}}});
 const doEnv=(db,extra={})=>({DB:db,ALLOWED_ORIGINS:ORIGIN,MAX_LIVE:'1000',LIVE_ENABLED:'true',...extra});
 const liveReq=(o=ORIGIN)=>new Request('https://broadcaster.internal/live',{headers:{Upgrade:'websocket','x-ew-live':'1','x-ew-origin':o}});
-const makeDo=async(seed)=>{
-  const db=new DB(seed);const ctx=new DoCtx();const do1=new WishBroadcaster(ctx,doEnv(db));
-  return {db,ctx,do:do1};
-};
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
-test('DO 首连接回源 D1，带外修改也能读到新值',async()=>{
-  const {db,ctx,do:obj}=await makeDo(84);
+// 可控时钟：节流与对齐窗口都按 now() 判定，避免用真实 sleep 抖动。
+const core=(seed,extra={})=>{
+  const db=new DB(seed);const ctx=new DoCtx();const t={now:1_000_000};
+  const obj=new WishBroadcastCore(ctx,doEnv(db,extra),()=>t.now);
+  return {db,ctx,obj,t};
+};
+const tick=(t,ms=LIVE_THROTTLE_MS+1)=>{t.now+=ms};
+
+test('DO 首连接强制回源 D1，带外修改也能读到新值',async()=>{
+  const {db,ctx,obj}=core(84);
   db.db.prepare('UPDATE total SET count=120 WHERE id=1').run();
-  // 直接走 fetch 会创建真实的 WebSocketPair，这里用同一套 storage 验证对齐逻辑。
   assert.equal(await obj.align(true),120);
-  assert.equal(ctx.db.prepare('SELECT count FROM meta WHERE id=1').get().count,120);
+  assert.equal(obj.meta().known,120);
+  assert.equal(ctx.storage.sql.exec('SELECT count FROM meta WHERE id=1').toArray()[0].count,120);
 });
 
 test('DO 只接受经 Worker 转发的握手',async()=>{
-  const {do:obj}=await makeDo(84);
-  assert.equal((await obj.fetch(new Request('https://broadcaster.internal/live',{headers:{Upgrade:'websocket'}}))).status,403);
-  assert.equal((await obj.fetch(new Request('https://broadcaster.internal/live',{method:'POST',headers:{'x-ew-live':'1','x-ew-origin':ORIGIN}}))).status,405);
-  assert.equal((await obj.fetch(new Request('https://broadcaster.internal/live',{headers:{'x-ew-live':'1','x-ew-origin':ORIGIN}}))).status,426);
-  assert.equal((await obj.fetch(liveReq('https://evil.example'))).status,403);
-  assert.equal((await obj.fetch(new Request('https://broadcaster.internal/nope',{headers:{'x-ew-live':'1','x-ew-origin':ORIGIN,Upgrade:'websocket'}}))).status,404);
+  const {obj}=core(84);
+  assert.equal((await obj.upgrade(new Request('https://broadcaster.internal/live',{headers:{Upgrade:'websocket'}}))).status,403);
+  assert.equal((await obj.upgrade(new Request('https://broadcaster.internal/live',{method:'POST',headers:{'x-ew-live':'1','x-ew-origin':ORIGIN}}))).status,405);
+  assert.equal((await obj.upgrade(new Request('https://broadcaster.internal/live',{headers:{'x-ew-live':'1','x-ew-origin':ORIGIN}}))).status,426);
+  assert.equal((await obj.upgrade(liveReq('https://evil.example'))).status,403);
+  assert.equal((await obj.upgrade(new Request('https://broadcaster.internal/nope',{headers:{'x-ew-live':'1','x-ew-origin':ORIGIN,Upgrade:'websocket'}}))).status,404);
+  const ok=await obj.upgrade(liveReq());
+  assert.equal(ok.count,84);
+  assert.ok(ok.updatedAt,'首帧必须带 updatedAt');
+});
+
+test('连接数达到 MAX_LIVE 时拒绝新连接并给出重试秒数',async()=>{
+  const {ctx,obj}=core(84,{MAX_LIVE:'1'});
+  ctx.sockets.push(fakeSocket());
+  const r=await obj.upgrade(liveReq());
+  assert.equal(r.status,503);
+  assert.equal(r.retry,30);
+});
+
+test('D1 不可读时不伪造首帧，返回可降级的 503',async()=>{
+  const ctx=new DoCtx();
+  const down={prepare:()=>({bind(){return this},first:async()=>{throw Error('d1 down')}})};
+  const obj=new WishBroadcastCore(ctx,doEnv(down),()=>1_000_000);
+  const r=await obj.upgrade(liveReq());
+  assert.equal(r.status,503);
+  assert.equal(r.retry,30);
+  assert.equal(r.error,'sync unavailable');
 });
 
 test('DO 广播节流：每秒最多一次，尾批由 Alarm 补发',async()=>{
-  const {ctx,do:obj}=await makeDo(100);
+  const {ctx,obj,t}=core(100);
   const ws=fakeSocket();ctx.sockets.push(ws);
   await obj.publish(101);
   await obj.publish(102);
   await obj.publish(103);
-  assert.equal(ws.sent.length,1,'only the first publish within the throttle window may broadcast');
+  assert.equal(ws.sent.length,1,'节流窗口内只允许一次广播');
   assert.equal(ws.sent[0].count,101);
-  assert.ok(ctx.alarm,'a tail alarm must be armed');
-  await sleep(1050);
+  assert.equal(ctx.alarm,t.now+LIVE_THROTTLE_MS,'必须有一次性 Alarm 补发尾批');
+  tick(t);
+  ctx.alarm=null; // 真实 Durable Object 触发 alarm 后会自动清除已设置的 Alarm
   await obj.alarm();
-  assert.equal(ws.sent.length,2,'tail batch must be broadcast by the alarm');
-  assert.equal(ws.sent[1].count,103,'tail broadcast carries the latest count');
+  assert.equal(ws.sent.length,2,'尾批必须由 Alarm 补发');
+  assert.equal(ws.sent[1].count,103,'尾批广播携带最新值');
+  assert.equal(obj.meta().pending,false);
 });
 
 test('DO 旧值不覆盖新值，同值不重复广播',async()=>{
-  const {ctx,do:obj}=await makeDo(100);
+  const {ctx,obj,t}=core(100);
   const ws=fakeSocket();ctx.sockets.push(ws);
   await obj.publish(200);
   assert.equal((await obj.publish(150)).skipped,'older');
-  await sleep(1050);
-  const before=ws.sent.length;
+  tick(t);
   assert.equal((await obj.publish(200)).skipped,'same');
-  await sleep(100);
-  assert.equal(ws.sent.length,before,'same count must not be re-broadcast');
+  assert.equal(ws.sent.length,1,'相同数值不得重复广播');
   assert.ok(ws.sent.every(m=>m.count===200));
 });
 
+test('DO 无变化时不留下常驻 Alarm',async()=>{
+  const {ctx,obj}=core(100);
+  await obj.publish(101);
+  assert.equal(ctx.alarm,null,'干净的广播不得留下 Alarm');
+  assert.equal(await obj.alarm(),undefined);
+  assert.equal(ctx.alarm,null);
+});
+
 test('DO 拒绝客户端上行消息并关闭连接',async()=>{
-  const {do:obj}=await makeDo(100);
+  const {obj}=core(100);
   const ws=fakeSocket();
-  await obj.webSocketMessage(ws);
+  await obj.onMessage(ws);
   assert.equal(ws.closed.code,1008);
 });
 
-test('DO 广播为空时不留下常驻 Alarm',async()=>{
-  const {ctx,do:obj}=await makeDo(100);
-  await obj.publish(101);
-  assert.equal(ctx.alarm,null,'a clean broadcast must not arm an alarm');
-  assert.equal(await obj.alarm(),undefined);
+test('单连接发送失败只关闭该连接，其余连接照常收到',async()=>{
+  const {ctx,obj}=core(100);
+  const bad={closed:null,send(){throw Error('gone')},close(c,r){this.closed={code:c,reason:r}}};
+  const good=fakeSocket();
+  ctx.sockets.push(bad,good);
+  await obj.publish(100);
+  assert.equal(bad.closed?.code,1008);
+  assert.equal(good.sent.length,1);
+  assert.equal(good.sent[0].count,100);
+});
+
+test('align 的旧查询返回前若有更新的 publish，不得把已知值写回旧值',async()=>{
+  // 慢 D1：READ 先取值，再挂起，返回时值已过期——正是回退风险的发生条件。
+  const db=new DB(100);
+  let release;const gate=new Promise(r=>{release=r});
+  const slow={prepare:sql=>{
+    const st=db.prepare(sql);
+    const wrap=s=>({bind:(...a)=>wrap(s.bind(...a)),first:async()=>{const v=await s.first();await gate;return v}});
+    return wrap(st);
+  }};
+  const ctx=new DoCtx();
+  const obj=new WishBroadcastCore(ctx,doEnv(slow),()=>1_000_000);
+  const ws=fakeSocket();ctx.sockets.push(ws);
+
+  const aligning=obj.align(true);          // 冷启动回源，读到 100 后被挂起
+  await obj.publish(150);                  // 期间 D1 已推进，较新的 publish 先到
+  assert.equal(ws.sent.at(-1).count,150);
+  release();
+  await aligning;
+
+  const m=obj.meta();
+  assert.equal(m.known,150,'并发 align 不得让最新已知值回退到 100');
+  assert.equal(m.emitted,150,'也不得把已广播值写回旧值');
+  assert.ok(ws.sent.every(x=>x.count===150),'不得把旧值广播给客户端');
+});
+
+test('align 拿到比已广播值更新的权威值时补播，不留“同值跳过”死角',async()=>{
+  const {db,ctx,obj,t}=core(100);
+  const ws=fakeSocket();ctx.sockets.push(ws);
+  await obj.publish(100);
+  assert.equal(ws.sent.length,1);
+
+  // 模拟「D1 已提交但广播 RPC 丢了」：只有 align 能看到这个新值。
+  db.db.prepare('UPDATE total SET count=140 WHERE id=1').run();
+  tick(t); // 越过节流窗口，剩下的判定只该看「是否已广播」
+  await obj.align(true);
+  assert.equal(ws.sent.length,2,'align 发现新值必须补播');
+  assert.equal(ws.sent[1].count,140);
+
+  // 紧接在窗口内的新值至少要被排队，不能因为“同值”直接吞掉。
+  db.db.prepare('UPDATE total SET count=155 WHERE id=1').run();
+  const queued=await obj.align(true);
+  assert.equal(queued,155);
+  assert.equal(obj.meta().pending,true,'窗口内发现的新值必须留成待播状态');
+  assert.ok(ctx.alarm,'待播状态必须排一个一次性 Alarm');
+
+  // 后续 publish 到达同一数值时不能因为“同值”而跳过（emitted 已追上）。
+  db.db.prepare('UPDATE total SET count=160 WHERE id=1').run();
+  tick(t);
+  await obj.publish(160);
+  assert.equal(ws.sent.at(-1).count,160,'尾随 publish 必须能发出，不能被同值判定吞掉');
+});
+
+test('LIVE_ENABLED=false 关闭已连连接、清掉待发 Alarm、不再广播',async()=>{
+  const {ctx,obj,t}=core(100);
+  const ws=fakeSocket();ctx.sockets.push(ws);
+  await obj.publish(100);
+  assert.equal(ws.sent.length,1);
+
+  await obj.publish(101);                 // 落进节流窗口 → 必须排队等 Alarm
+  assert.equal(ws.sent.length,1,'窗口内不广播');
+  assert.ok(ctx.alarm,'待发尾批会先排一个 Alarm');
+
+  obj.env.LIVE_ENABLED='false';
+  await obj.publish(120);                 // 关闭后的第一次调用负责收尾
+  assert.equal(ws.closed?.code,1008,'关闭实时必须断开已有连接');
+  assert.equal(ctx.alarm,null,'待发 Alarm 必须清掉');
+  assert.ok(ws.sent.every(m=>m.count<=101),'关闭后不得再推送新值');
+
+  const r=await obj.upgrade(liveReq());
+  assert.equal(r.status,503);
+  assert.equal(r.retry,60);
+});
+
+test('重新开启实时后首个连接必须先对齐 D1，不拿关闭前的旧值当首帧',async()=>{
+  const {db,ctx,obj}=core(100);
+  const ws=fakeSocket();ctx.sockets.push(ws);
+  await obj.publish(100);
+  obj.env.LIVE_ENABLED='false';
+  await obj.publish(100);
+  db.db.prepare('UPDATE total SET count=500 WHERE id=1').run();
+  obj.env.LIVE_ENABLED='true';
+  // 真实 DO 在 close 之后不会再把该连接列入 getWebSockets()。
+  ctx.sockets.length=0;
+  const r=await obj.upgrade(liveReq());
+  assert.equal(r.count,500,'重新开启后首个连接必须回源');
+});
+
+test('休眠唤醒复用同一 storage 不丢已知值，冷启动首连接仍强制回源',async()=>{
+  const db=new DB(100);const ctx=new DoCtx();
+  const first=new WishBroadcastCore(ctx,doEnv(db),()=>1_000_000);
+  const ws=fakeSocket();ctx.sockets.push(ws);
+  await first.publish(100);
+  db.db.prepare('UPDATE total SET count=180 WHERE id=1').run();
+
+  // 新实例（休眠唤醒 / 重新部署）复用同一份 DO SQLite：缓存值仍在，但必须重新对齐。
+  const second=new WishBroadcastCore(ctx,doEnv(db),()=>1_000_000);
+  assert.equal(second.meta().known,100,'已知值随 storage 存活');
+  ctx.sockets.length=0;
+  const r=await second.upgrade(liveReq());
+  assert.equal(r.count,180,'冷启动首个连接必须回源，不能拿休眠前的缓存糊弄首帧');
+});
+
+test('旧版 meta 表没有 emitted 列时补列即可，不重建对象',async()=>{
+  const ctx=new DoCtx();
+  ctx.db.exec(`CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK (id=1), count INTEGER, updated TEXT,
+    pending INTEGER NOT NULL DEFAULT 0, broadcast_at INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER NOT NULL DEFAULT 0, sync_at INTEGER NOT NULL DEFAULT 0)`);
+  ctx.db.prepare('INSERT INTO meta (id,count,updated,sync_at) VALUES (1,84,?,?)').run('2026-01-01T00:00:00.000Z',1_000_000);
+  const obj=new WishBroadcastCore(ctx,doEnv(new DB(84)),()=>1_000_000);
+  const m=obj.meta();
+  assert.equal(m.known,84,'补列不得丢失已有计数');
+  assert.equal(m.emitted,null);
+  const ws=fakeSocket();ctx.sockets.push(ws);
+  await obj.maybeEmit();
+  assert.equal(ws.sent[0].count,84,'迁移后第一次广播必须发出既有值');
 });
