@@ -1,6 +1,6 @@
 {
   "lastPublished": "2026.11.26",
-  "lastRun": "2026-12-11T16:08+08:00",
+  "lastRun": "2026-12-11T19:01+08:00",
   "llm": {
     "calls": 0,
     "state": "disabled"
@@ -8,15 +8,17 @@
   "rss": false,
   "sources": {
     "cde-direct": {
-      "coverage": "药审中心受理品种目录；自动请求被验证页拦截，未绕过",
+      "coverage": "药审中心受理品种目录；自动请求被验证页拦截，未绕过，需人工在浏览器核验",
       "http_status": 202,
       "last_success": null,
+      "needs_manual": true,
       "state": "blocked"
     },
     "cninfo": {
-      "candidates_seen": 10,
-      "coverage": "巨潮全文检索返回的候选；接口可能返回早于窗口的历史公告，按原始 URL 去重；未核验正文",
+      "candidates_seen": 0,
+      "coverage": "巨潮全文检索返回的候选；已按公告日期剔除窗口外结果，按原始 URL 去重；未核验正文",
       "last_success": "2026-12-11",
+      "out_of_window": 10,
       "state": "ok",
       "window": [
         "2026-12-09",
@@ -34,29 +36,29 @@
       ]
     },
     "ctr-direct": {
-      "coverage": "药物临床试验登记与信息公示平台；自动请求被验证页拦截，未绕过",
+      "coverage": "药物临床试验登记与信息公示平台；自动请求被验证页拦截，未绕过，需人工在浏览器核验",
       "http_status": 202,
       "last_success": null,
+      "needs_manual": true,
       "state": "blocked"
     },
     "jincheng": {
-      "error_type": "ReadTimeout",
+      "coverage": "关键词附近文本；变化进入审核，不自动判定状态",
       "last_success": "2026-12-11",
-      "state": "error"
+      "state": "ok"
     },
     "nmpa-direct": {
-      "coverage": "国家药监局公告通告；自动请求被验证页拦截，未绕过",
+      "coverage": "国家药监局公告通告；自动请求被验证页拦截，未绕过，需人工在浏览器核验",
       "http_status": 412,
       "last_success": null,
+      "needs_manual": true,
       "state": "blocked"
     },
     "smpaa": {
-      "candidates_seen": 0,
-      "coverage": "上海阳光医药采购网通知公告（挂网、采购资格、价格）；地方平台，不代表全国",
-      "items_scanned": 20,
+      "coverage": "上海阳光医药采购网通知公告（挂网、采购资格、价格）；地方平台，不代表全国；站点返回验证页，需浏览器人工查看",
+      "http_status": 403,
       "last_success": "2026-12-11",
-      "latest_item": "2026-12-11",
-      "state": "ok"
+      "state": "blocked"
     },
     "trial-combo-mirror": {
       "coverage": "关键词附近文本；变化进入审核，不自动判定状态",
