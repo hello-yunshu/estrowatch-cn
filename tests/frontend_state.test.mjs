@@ -281,6 +281,21 @@ test('recovered inFlight is not added to a seed that may already include it', as
   assert.equal(h.api.recoveredInFlight, false);
 });
 
+test('ACK below a valid cached authority cannot regress count or cache', async () => {
+  const cache = { 'ew-wish-authority-v1': JSON.stringify({ version: 1, count: 12936, observedAt: Date.now() - 1000 }) };
+  const h = await harness({
+    pageSnapshot: { count: 13000, observedAt: new Date().toISOString() },
+    storage: cache,
+    fetch: async () => ({ ok: true, json: async () => ({ count: 12900 }) }),
+  });
+  h.api.unsent = 1;
+  await h.api.flushWish();
+  await flushMicrotasks();
+  assert.equal(h.api.confirmed, 12936);
+  assert.equal(h.api.currentWish, 12936);
+  assert.equal(JSON.parse(h.storedAuthority()).count, 12936);
+});
+
 test('newly started inFlight stays optimistic, then ACK settles once', async () => {
   const h = await harness({ pageSnapshot: { count: 100, observedAt: new Date().toISOString() } });
   h.api.unsent = 3;

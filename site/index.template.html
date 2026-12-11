@@ -374,9 +374,8 @@ function readPageSeed(){
  }catch{}
  return null;
 }
-function chooseSeed(){
+function chooseSeed(cached=readAuthorityCache()){
  const page=readPageSeed();
- const cached=readAuthorityCache();
  if(page&&cached){
   if(cached.count!==page.count)return cached.count>page.count?cached:page;
   return cached.observedAt>page.observedAt?cached:page;
@@ -395,6 +394,8 @@ function persistAuthority(n,force=false,allowSeedCorrection=false){
 }
 const initialSeed=chooseSeed();
 if(initialSeed){displaySeed=initialSeed.count;authorityObservedAt=initialSeed.observedAt||0;authorityUnconfirmed=true;}
+const initialAuthority=readAuthorityCache();
+lastAuthority=initialAuthority?.count??null;
 hasDisplayValue=validCount(displayBase());
 function clearAuthorityCache(){try{localStorage.removeItem(authorityKey)}catch{}}
 function availableStores(){const stores=[];try{stores.push(localStorage)}catch{}try{stores.push(sessionStorage)}catch{}return stores;}
