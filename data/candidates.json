@@ -1,1 +1,67 @@
-{}
+{
+  "0530c8c6ebecf688c102a943aea4f7bf8e14fb29951a6aae3fee1ee77b360b88": {
+    "company": "仙琚制药",
+    "date": "2025-12-19",
+    "excerpt": "仙琚制药：关于 雌二醇 片、 雌二醇 地屈孕酮片复合包装药品注册申请获得受理的公告",
+    "fingerprint": "44688e6be79bf1b0f69f5519c896a9c80f7e2789bc5ca1d717521a78d404e97d",
+    "identity": "1224884618",
+    "source": "cninfo",
+    "state": "pending",
+    "title": "仙琚制药：关于 雌二醇 片、 雌二醇 地屈孕酮片复合包装药品注册申请获得受理的公告",
+    "url": "https://static.cninfo.com.cn/finalpage/2025-12-19/1224884618.PDF"
+  },
+  "3e90a3329703562739e3e8851c8cd5801b95267968cff4e099bc024e50c013e8": {
+    "company": "仙琚制药",
+    "date": "2024-02-22",
+    "excerpt": "仙琚制药：关于 雌二醇 片药品注册申请获得受理的公告",
+    "fingerprint": "fa79f36f76284b4c8a349a5cfb78cc74e539ff6be1bbaa3be900c9b33dca7721",
+    "identity": "1219145728",
+    "source": "cninfo",
+    "state": "pending",
+    "title": "仙琚制药：关于 雌二醇 片药品注册申请获得受理的公告",
+    "url": "https://static.cninfo.com.cn/finalpage/2024-02-22/1219145728.PDF"
+  },
+  "51ed02e56cbc6156d22333ce2408640401f13014fb73c8702d6c4643b0d642ac": {
+    "company": "仙琚制药",
+    "date": "2021-02-23",
+    "excerpt": "仙琚制药：关于戊酸 雌二醇 片境内生产药品注册申请获得受理的公告",
+    "fingerprint": "569ea52d85d124e3d522d57dd9768a302f8a4fb2d166b165b60b89659adb340a",
+    "identity": "1209290453",
+    "source": "cninfo",
+    "state": "pending",
+    "title": "仙琚制药：关于戊酸 雌二醇 片境内生产药品注册申请获得受理的公告",
+    "url": "https://static.cninfo.com.cn/finalpage/2021-02-23/1209290453.PDF"
+  },
+  "6ecdf5f8b82b6ae5432802983e65555159b8be19c060dc1020725d80ac549f18": {
+    "company": "仙琚制药",
+    "date": "2025-09-20",
+    "excerpt": "仙琚制药：关于取得 雌二醇 片境内生产药品注册证书的公告",
+    "fingerprint": "8af301221a2e923d50398b392dd59c049926bc2631febd693a8bc6d7e0193771",
+    "identity": "1224670905",
+    "source": "cninfo",
+    "state": "pending",
+    "title": "仙琚制药：关于取得 雌二醇 片境内生产药品注册证书的公告",
+    "url": "https://static.cninfo.com.cn/finalpage/2025-09-20/1224670905.PDF"
+  },
+  "cbe4caf8a081a1b00e0ce12ed69dc10e751071c1a8ceffae9659eb336d3e8d5a": {
+    "company": "仙琚制药",
+    "date": "2024-07-06",
+    "excerpt": "仙琚制药：关于取得戊酸 雌二醇 片境内生产药品注册证书的公告",
+    "fingerprint": "bd76e961a70668190fe27e78770f3f6ff62b0178906a8696bafa8768cc8a3729",
+    "identity": "1220540171",
+    "source": "cninfo",
+    "state": "pending",
+    "title": "仙琚制药：关于取得戊酸 雌二醇 片境内生产药品注册证书的公告",
+    "url": "https://static.cninfo.com.cn/finalpage/2024-07-06/1220540171.PDF"
+  },
+  "ef9d8e58cb076efc08f461210f505711ffbb3b41ee209f9b71d631b1d45d384b": {
+    "date": "2026-12-08",
+    "excerpt": "{\"title\": \"Hysteroscopic Adhesiolysis Combined With Silymarin-Pine Pollen-Ginseng Gummies for Intrauterine Adhesions\", \"interventions\": [\"estradiol gel\"], \"status\": \"RECRUITING\", \"date\": \"2026-12-08\"}",
+    "fingerprint": "7afbbf3d1d3e095fdebec4c9c3e007cf84b55816a31dffa3782c104cc2b5a74b",
+    "identity": "NCT07979842",
+    "source": "ctgov",
+    "state": "pending",
+    "title": "Hysteroscopic Adhesiolysis Combined With Silymarin-Pine Pollen-Ginseng Gummies for Intrauterine Adhesions",
+    "url": "https://clinicaltrials.gov/study/NCT07979842"
+  }
+}

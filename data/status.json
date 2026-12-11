@@ -1,35 +1,54 @@
 {
-  "lastRun": null,
   "lastPublished": "2026.11.26",
-  "summary": "尚未运行自动监测",
+  "lastRun": "2026-12-11T15:40+08:00",
+  "llm": {
+    "calls": 0,
+    "state": "disabled"
+  },
+  "rss": false,
   "sources": {
+    "cde-direct": {
+      "last_success": null,
+      "state": "not_integrated"
+    },
     "cninfo": {
-      "state": "not_run"
+      "error_type": "ValueError",
+      "last_success": null,
+      "state": "error"
     },
     "ctgov": {
-      "state": "not_run"
-    },
-    "jincheng": {
-      "state": "not_run"
-    },
-    "trial-spray-mirror": {
-      "state": "not_run"
-    },
-    "trial-combo-mirror": {
-      "state": "not_run"
-    },
-    "nmpa-direct": {
-      "state": "not_integrated"
-    },
-    "cde-direct": {
-      "state": "not_integrated"
+      "candidates_seen": 1,
+      "coverage": "国际登记、明确中国地点；全部候选人工审核",
+      "last_success": "2026-12-11",
+      "state": "ok",
+      "window": [
+        "2026-11-28",
+        "2026-12-11"
+      ]
     },
     "ctr-direct": {
+      "last_success": null,
       "state": "not_integrated"
+    },
+    "jincheng": {
+      "coverage": "关键词附近文本；变化进入审核，不自动判定状态",
+      "last_success": "2026-12-11",
+      "state": "ok"
+    },
+    "nmpa-direct": {
+      "last_success": null,
+      "state": "not_integrated"
+    },
+    "trial-combo-mirror": {
+      "coverage": "关键词附近文本；变化进入审核，不自动判定状态",
+      "last_success": "2026-12-11",
+      "state": "ok"
+    },
+    "trial-spray-mirror": {
+      "coverage": "关键词附近文本；变化进入审核，不自动判定状态",
+      "last_success": "2026-12-11",
+      "state": "ok"
     }
   },
-  "llm": {
-    "state": "disabled",
-    "calls": 0
-  }
+  "summary": "4/8 来源检查成功（含未接入）"
 }
