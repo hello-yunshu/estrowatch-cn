@@ -2,7 +2,7 @@ name = "estrowatch-counter"
 main = "worker.mjs"
 compatibility_date = "2025-01-01"
 [vars]
-ALLOWED_ORIGIN = "https://yunyunyshu.github.io"
+ALLOWED_ORIGIN = "https://hello-yunshu.github.io"
 [[d1_databases]]
 binding = "DB"
 database_name = "estrowatch-counter"

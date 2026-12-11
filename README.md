@@ -3,7 +3,7 @@
   <h1>EstroWatch CN</h1>
   <p><strong>中国雌激素动态追踪</strong></p>
   <p>关注新产品，记录每一步进展。</p>
-  <p><a href="https://yunyunyshu.github.io/estrowatch-cn/">访问网站</a> · <a href="docs/DEPLOYMENT.md">部署指南</a> · <a href="https://x.com/yunyunyshu">X</a></p>
+  <p><a href="https://hello-yunshu.github.io/estrowatch-cn/">访问网站</a> · <a href="docs/DEPLOYMENT.md">部署指南</a> · <a href="https://x.com/yunyunyshu">X</a></p>
 </div>
 
 ---
@@ -24,7 +24,7 @@ EstroWatch CN 是一个独立的公开信息追踪项目，关注雌激素产品
 
 ### 一起完善
 
-欢迎通过 [Issues](https://github.com/yunyunyshu/estrowatch-cn/issues) 提交新线索或纠错，尽量附上原始链接与发布日期。
+欢迎通过 [Issues](https://github.com/hello-yunshu/estrowatch-cn/issues) 提交新线索或纠错，尽量附上原始链接与发布日期。
 
 - [部署与配置](docs/DEPLOYMENT.md)
 - [数据审核规则](docs/REVIEW.md)
