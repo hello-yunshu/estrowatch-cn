@@ -9,6 +9,10 @@ class Scripts(HTMLParser):
     active=False
     scripts=[]
     srcs=[]
+    def __init__(self):
+        super().__init__()
+        # 类属性是共享的：每个实例必须拿到自己的容器，否则第二次 feed 会累加上一次的结果。
+        self.scripts=[]; self.srcs=[]; self.active=False
     def handle_starttag(self,tag,attrs):
         if tag!='script': return
         d=dict(attrs)
@@ -41,4 +45,22 @@ for s in p.scripts:
     if "'sha256-"+digest+"'" not in policy: raise ValueError('CSP hash mismatch for inline script')
 if "script-src 'self'" not in policy: raise ValueError('CSP must allow same-origin scripts')
 if "connect-src" not in policy: raise ValueError('CSP must declare connect-src')
+
+# 触觉自检页：同样要过语法检查，且必须自己声明「不联网」的最严 CSP。
+probe_file=DIST/'haptic.html'
+if not probe_file.is_file(): raise ValueError('Missing built haptic.html')
+probe=probe_file.read_text()
+pp=Scripts(); pp.feed(probe)
+if len(pp.scripts)!=1 or pp.srcs: raise ValueError('haptic.html must ship exactly one inline script and no external script')
+if 'count.json' in probe or '/live' in probe or '/wishes' in probe: raise ValueError('haptic.html must not reference counting endpoints')
+with tempfile.TemporaryDirectory() as d:
+    f=Path(d)/'probe.js'; f.write_text(pp.scripts[0]); subprocess.run(['node','--check',str(f)],check=True)
+pm=re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)"',probe)
+if not pm: raise ValueError('haptic.html missing Content-Security-Policy')
+ppol=htmllib.unescape(pm.group(1))
+if "'sha256-"+base64.b64encode(hashlib.sha256(pp.scripts[0].encode('utf-8')).digest()).decode()+"'" not in ppol:
+    raise ValueError('CSP hash mismatch for haptic.html')
+for needle in ("default-src 'none'","connect-src 'none'","img-src 'none'"):
+    if needle not in ppol: raise ValueError('haptic.html CSP must stay offline-only: '+needle)
+print('probe ok: haptic.html inline script checked, offline CSP verified')
 print('scripts ok:',len(p.scripts),'inline +',len(p.srcs),'external; CSP hashes verified')

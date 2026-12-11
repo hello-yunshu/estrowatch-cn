@@ -43,6 +43,12 @@ python engine/check_js.py
 打开 `dist/index.html` 预览。CI 用 Python 3.12，本地 3.13 亦通过；JS 检查需要 Node.js。
 构建会强制校验 `const PREVIEW = false;` 且不含预览缩放控件，预览态 HTML 不会被发布。
 
+同时会产出 `dist/haptic.html`（源文件 `site/haptic-test.html`）：**实体手机触觉自检页**，随前端一起发布到
+`https://estrowatch.hey.run/haptic.html`。它不联网、不引用计数服务、`noindex`，CSP 为
+`default-src 'none'; connect-src 'none'; img-src 'none'`，构建时若发现 `fetch`/`WebSocket`/`XHR`/`sendBeacon`
+或任何外链脚本会直接失败。用法：在实体 iPhone 的 Safari 里打开，按页面提示做轻点、连点、长按、滑出；
+右下角「复制日志」可把环境读数与事件日志贴回工单。`?haptic=native` / `?haptic=button` 可强制切换两条路径做对照。
+
 ## 信息监测
 
 `python engine/watch.py` 会联网，写入 `data/candidates.json`、`data/state.json`、`data/status.json`。候选一律不自动发布。

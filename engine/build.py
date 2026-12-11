@@ -1,7 +1,7 @@
 import csv, json, os, re, pathlib, shutil, xml.etree.ElementTree as ET, datetime as dt
 from email.utils import format_datetime
-try: from finalize_html import finalize_html
-except ImportError: from engine.finalize_html import finalize_html
+try: from finalize_html import finalize_html, finalize_probe
+except ImportError: from engine.finalize_html import finalize_html, finalize_probe
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 def read(n): return json.loads((ROOT/'data'/f'{n}.json').read_text())
 def js(v): return json.dumps(v,ensure_ascii=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026').replace('\u2028','\\u2028').replace('\u2029','\\u2029')
@@ -50,6 +50,8 @@ def build():
     out=ROOT/'dist'; os.makedirs(out,exist_ok=True)
     page=re.sub(r'/\* DATA_START \*/.*?/\* DATA_END \*/',lambda _:data,template,flags=re.S)
     (out/'index.html').write_text(finalize_html(page,site+'/',os.getenv('COUNTER_URL',''),os.getenv('COUNT_SNAPSHOT_URL',''),ws) if site else page)
+    # 独立触觉自检页：实体 iPhone 手工验证原生 switch 用，绝不联网（CSP default-src/connect-src 均为 none）。
+    (out/'haptic.html').write_text(finalize_probe((ROOT/'site/haptic-test.html').read_text()))
     (out/'.nojekyll').touch(); (out/'status.json').write_text(json.dumps(status,ensure_ascii=False,indent=2))
     (out/'products.json').write_text(json.dumps(products,ensure_ascii=False,indent=2)); (out/'events.json').write_text(json.dumps(events,ensure_ascii=False,indent=2))
     for asset in ('favicon.ico','logo.svg'):

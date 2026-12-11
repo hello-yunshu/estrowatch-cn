@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>触觉反馈自检 · EstroWatch CN</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="light dark">
+<style>
+:root{--bg:#fdf7f9;--fg:#2a1f24;--mut:#6d5a63;--line:#eadfe4;--card:#fff;--accent:#b04a6e;--ok:#1d7a4a;--warn:#8a5a00;--bad:#a11d33;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#150f13;--fg:#f3e6ec;--mut:#b9a3ad;--line:#372831;--card:#1e1419;--accent:#f08cae;--ok:#6fd39b;--warn:#e2b25a;--bad:#f08d8d}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:640px;margin:0 auto;padding:20px 18px 56px}
+h1{font-size:20px;margin:4px 0 6px;letter-spacing:.01em}
+h2{font-size:13px;margin:0 0 10px;color:var(--mut);font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+p{margin:0 0 10px}
+.sub{color:var(--mut);font-size:13.5px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 14px 16px;margin:14px 0}
+dl.env{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:0;font-size:13px}
+dl.env dt{color:var(--mut);white-space:nowrap}
+dl.env dd{margin:0;font-family:var(--mono);font-size:12px;word-break:break-all}
+.state{margin:12px 0 0;padding:9px 11px;border-radius:11px;font-size:13.5px;background:var(--line);color:var(--fg)}
+.state.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok);border:1px solid color-mix(in srgb,var(--ok) 34%,transparent)}
+.state.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 34%,transparent)}
+.state.bad{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad);border:1px solid color-mix(in srgb,var(--bad) 34%,transparent)}
+/* 试验台：与生产同样式关系——外层相对定位容器，可见按钮 + 透明原生 switch 覆盖层为兄弟节点。 */
+.trial{display:flex;justify-content:center;padding:22px 0 8px}
+.wishrow{position:relative;display:inline-flex}
+.wish{-webkit-appearance:none;appearance:none;display:flex;align-items:center;justify-content:center;gap:8px;min-width:190px;height:56px;padding:0 22px;border:0;border-radius:999px;background:#f3e2ea;color:var(--accent);font:600 17px/1 inherit;box-shadow:0 0 0 3px #f3e2ea;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;transition:transform .12s ease,background .12s ease,box-shadow .12s ease}
+@media (prefers-color-scheme:dark){.wish{background:#57364a;box-shadow:0 0 0 3px #392734;color:#f7d5e2}}
+.wish.is-pressed{transform:scale(.975)}
+.wish:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+/* 覆盖层只用 opacity 隐藏：不能改 appearance，也不能用 display/visibility/pointer-events 关掉命中，
+   否则系统触感与真实触摸一起消失。 */
+.wishnative{position:absolute;margin:0;padding:0;border:0;z-index:2;opacity:0;background:transparent;border-radius:999px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;tap-highlight-color:transparent}
+.wishnative:focus,.wishnative:focus-visible{outline:none}
+.wish .n{font-variant-numeric:tabular-nums}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.btn{-webkit-appearance:none;appearance:none;display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:11px;border:1px solid var(--line);background:transparent;color:var(--fg);font:14px/1 inherit;text-decoration:none;cursor:pointer}
+.btn.primary{border-color:var(--accent);color:var(--accent)}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:12px 0 0;padding:0;list-style:none}
+.stats li{background:var(--line);border-radius:11px;padding:8px 10px;font-size:12.5px;color:var(--mut)}
+.stats b{display:block;font:600 18px/1.25 var(--mono);color:var(--fg);font-variant-numeric:tabular-nums}
+ol.log{margin:0;padding:0;list-style:none;font:12px/1.6 var(--mono);max-height:340px;overflow:auto;border-top:1px solid var(--line)}
+ol.log li{padding:5px 2px;border-bottom:1px solid var(--line);color:var(--fg);word-break:break-word;white-space:pre-wrap}
+ol.log li.hit{color:var(--accent)}
+ol.log li.skip{color:var(--mut)}
+ol.log li.stop{color:var(--warn)}
+ol.log li.err{color:var(--bad)}
+empty{color:var(--mut)}
+.note{font-size:12.5px;color:var(--mut);margin:10px 0 0}
+ol.how{margin:0;padding-left:18px;font-size:14px}
+ol.how li{margin:6px 0}
+</style>
+</head>
+<body>
+<main>
+  <h1>触觉反馈自检</h1>
+  <p class="sub">给实体 iPhone 用的一页式试验台。页面<strong>不联网、不上报、不读写任何计数服务</strong>，全部数据留在本机内存里，刷新即清空。</p>
+
+  <section class="card" id="env">
+    <h2>环境检测</h2>
+    <dl class="env">
+      <dt>User-Agent</dt><dd id="e-ua">—</dd>
+      <dt>触点能力</dt><dd id="e-touch">—</dd>
+      <dt>平台判定</dt><dd id="e-ios">—</dd>
+      <dt>原生 switch 渲染</dt><dd id="e-switch">—</dd>
+      <dt>当前模式</dt><dd id="e-mode">—</dd>
+      <dt>减弱动态效果</dt><dd id="e-reduced">—</dd>
+      <dt>navigator.vibrate</dt><dd id="e-vib">—</dd>
+    </dl>
+    <p class="state" id="state">初始化中…</p>
+  </section>
+
+  <section class="card">
+    <h2>试验台</h2>
+    <ol class="how">
+      <li>轻点一次：计数应 <b>+1</b>，同时应有一次轻微触感。</li>
+      <li>按住不放：0.4 秒后开始自动连发，之后约每 0.125 秒 +1；满 20 次换更重的触感。</li>
+      <li>按住后手指滑出按钮：立刻停止连发，且不再计数；已发生的计数不退回。</li>
+      <li>抬起手指：不应再多加一次。</li>
+    </ol>
+    <div class="trial">
+      <div class="wishrow">
+        <button class="wish" id="hwish" type="button" aria-label="触觉测试按钮"><span class="n" id="hcount">0</span></button>
+      </div>
+    </div>
+    <ul class="stats">
+      <li>有效计数<b id="s-count">0</b></li>
+      <li>自动重复<b id="s-repeat">0</b></li>
+      <li>满圈次数<b id="s-full">0</b></li>
+      <li>取消次数<b id="s-cancel">0</b></li>
+      <li>由 pointerdown 结算<b id="s-pp">0</b></li>
+      <li>由 change / click 结算<b id="s-ch">0</b></li>
+    </ul>
+    <div class="actions">
+      <button class="btn" id="reset" type="button">清零</button>
+      <button class="btn" id="copy" type="button">复制日志</button>
+      <a class="btn primary" id="swap" href="?haptic=button">切换到普通按钮</a>
+    </div>
+    <p class="note">切换模式会重新加载页面，计数与日志清零。两种模式用同样的手指动作对比，最能看出原生 switch 有没有真的生效。</p>
+  </section>
+
+  <section class="card">
+    <h2>事件日志</h2>
+    <ol class="log" id="log"><li class="skip"><empty>等待触摸…</empty></li></ol>
+  </section>
+</main>
+<script>
+(function(){
+'use strict';
+var HOLD_DELAY=400,HOLD_EVERY=125,FULL_AT=20,DOCK_MS=1500,LOG_MAX=240;
+var $=function(id){return document.getElementById(id)};
+var logEl=$('log'),logLines=[],seenAny=false;
+function stamp(){var d=new Date();var p=function(n,w){return String(n).padStart(w||2,'0')};
+ return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())+'.'+p(d.getMilliseconds(),3)}
+function log(kind,text){
+ if(!seenAny){logLines.length=0;logEl.textContent='';seenAny=true}
+ var line=stamp()+'  '+text;
+ logLines.push(kind+'|'+line);
+ var li=document.createElement('li');li.className=kind;li.textContent=line;
+ logEl.insertBefore(li,logEl.firstChild);
+ while(logEl.children.length>LOG_MAX){logEl.removeChild(logEl.lastChild);logLines.shift()}
+}
+// ── 能力检测：只看「能不能真的渲染成开关」，不靠 UA 版本号猜 ─────────────────
+function probeSwitch(){
+ var out={w:0,h:0,ok:false,err:''};
+ try{
+  var p=document.createElement('input');
+  p.type='checkbox';p.setAttribute('switch','');
+  p.style.cssText='position:absolute;left:-9999px;top:0;opacity:0;pointer-events:none';
+  document.body.appendChild(p);
+  out.w=p.offsetWidth;out.h=p.offsetHeight;
+  p.remove();
+  out.ok=out.w>=30&&out.h>=18; // 普通 checkbox 约 13px，原生 switch 约 51×31
+ }catch(e){out.err=String(e&&e.message||e)}
+ return out;
+}
+var ua=navigator.userAgent||'';
+var touch=(navigator.maxTouchPoints||0)>0||('ontouchstart' in window);
+var ios=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&touch); // iPadOS 13+ 走桌面 UA
+var probe=probeSwitch();
+var forced=/[?&]haptic=(native|button)\b/.exec(location.search);
+var mode=forced?forced[1]:(ios&&touch&&probe.ok?'native':'button');
+var reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+$('e-ua').textContent=ua||'（空）';
+$('e-touch').textContent='maxTouchPoints='+(navigator.maxTouchPoints||0)+' · ontouchstart='+('ontouchstart' in window);
+$('e-ios').textContent=ios?'iOS / iPadOS 触屏':'非 iOS';
+$('e-switch').textContent=probe.ok?('原生开关 '+probe.w+'×'+probe.h+'（已识别）'):('普通复选框 '+probe.w+'×'+probe.h+(probe.err?' · '+probe.err:''));
+$('e-mode').textContent=mode==='native'?'native — 透明原生 switch 覆盖层':'button — 普通按钮回退路径';
+$('e-reduced').textContent=reduced?'已开启（本页仍计数，只为对照触感）':'未开启';
+$('e-vib').textContent=(typeof navigator.vibrate==='function')?'存在（本页不调用，避免双重反馈）':'不存在（iOS 正常现象）';
+
+// ── 计数与统计 ───────────────────────────────────────────────────────────────
+var count=0,cycle=0,repeats=0,fulls=0,cancels=0,byPoint=0,byChange=0;
+function paint(){
+ $('hcount').textContent=count;
+ $('s-count').textContent=count;$('s-repeat').textContent=repeats;$('s-full').textContent=fulls;
+ $('s-cancel').textContent=cancels;$('s-pp').textContent=byPoint;$('s-ch').textContent=byChange;
+}
+function hit(src,tag){
+ count++;cycle++;
+ var full=cycle===FULL_AT;
+ if(full){cycle=0;fulls++}
+ if(src==='pointer')byPoint++;else byChange++;
+ if(src==='repeat')repeats++;
+ paint();
+ log('hit','+1  来源='+src+'  计数='+count+(full?'  满圈（第 '+FULL_AT+' 次）':'')+(tag?'  '+tag:''));
+ // 与生产一致：一次轻点只做一次缩放动画，重复连发不加弹字，避免刷屏。
+ var btn=btnEl;
+ if(btn&&!reduced){
+  btn.getAnimations().forEach(function(a){a.cancel()});
+  btn.animate([{transform:'scale(.955)'},{transform:'scale(1.025)',offset:.44},{transform:'scale(1)'}],{duration:165,easing:'cubic-bezier(.2,.75,.25,1)'});
+ }
+}
+
+// ── 手势状态机（与生产同构：一次手势只结算一次，迟到 change 不再加计数）──────
+var gesture=null,holdDelay=0,holdEvery=0,holdBtn=null,activePointer=null;
+function beginGesture(pid){gesture={id:pid,at:performance.now(),closedAt:0,cancelled:false};return gesture}
+function endGesture(pid){var g=gesture;if(!g||(pid!=null&&g.id!==pid))return;g.closedAt=performance.now()}
+function markCancelled(pid){var g=gesture;if(!g||(pid!=null&&g.id!==pid))return;g.cancelled=true;g.closedAt=performance.now()}
+function docked(){var g=gesture;if(!g)return false;return performance.now()-(g.closedAt||g.at)<DOCK_MS}
+function nativeTap(kind){
+ if(docked()){log('skip',kind+' 被去重：本次手势已结算或已取消，不再加计数');return false}
+ beginGesture(null);hit('change',kind);endGesture(null);return true;
+}
+function stopHold(why){
+ if(holdDelay||holdEvery){log('stop','停止连发：'+why)}
+ clearTimeout(holdDelay);clearInterval(holdEvery);holdDelay=holdEvery=0;
+ if(holdBtn)holdBtn.classList.remove('is-pressed');
+ activePointer=null;holdBtn=null;
+}
+function cancelGesture(pid,why){
+ markCancelled(pid);cancels++;paint();
+ log('stop','取消手势（'+why+'）：停止连发，已发生的计数不退回');
+ stopHold(why);
+}
+function wirePress(el,btn){
+ el.onpointerdown=function(e){
+  if(e.button!==0||!e.isPrimary||activePointer!==null)return;
+  activePointer=e.pointerId;holdBtn=btn;btn.classList.add('is-pressed');
+  beginGesture(e.pointerId);
+  try{btn.setPointerCapture(e.pointerId)}catch(err){}
+  log('hit','pointerdown  id='+e.pointerId+'  type='+(e.pointerType||'?'));
+  hit('pointer');
+  holdDelay=setTimeout(function(){
+   if(holdBtn!==btn||!btn.isConnected){log('skip','400ms 到点时手势已结束，不启动连发');return}
+   log('hit','400ms 到点：首次自动重复');
+   hit('repeat');
+   holdEvery=setInterval(function(){
+    if(holdBtn===btn&&btn.isConnected&&!document.hidden){hit('repeat')}
+    else{log('stop','连发中止：手势结束或页面进入后台');stopHold('自动中止')}
+   },HOLD_EVERY);
+  },HOLD_DELAY);
+ };
+ el.onpointermove=function(e){
+  if(e.pointerId!==activePointer)return;
+  var r=btn.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)cancelGesture(e.pointerId,'滑出按钮');
+ };
+ el.onpointerup=function(e){
+  if(e.pointerId!==activePointer)return;
+  log('stop','pointerup  id='+e.pointerId+'：连发停止，本次手势已结算');
+  endGesture(e.pointerId);stopHold('手指抬起');
+ };
+ el.onpointercancel=function(e){cancelGesture(e.pointerId,'pointercancel')};
+ el.onlostpointercapture=function(e){if(e.pointerId===activePointer)cancelGesture(e.pointerId,'lostpointercapture')};
+}
+var btnEl=$('hwish'),nativeEl=null,ro=null;
+function placeNative(){
+ if(!nativeEl||!btnEl||!btnEl.isConnected)return false;
+ var w=btnEl.offsetWidth,h=btnEl.offsetHeight;if(!w||!h)return false;
+ // 用布局盒而不是动画后的 getBoundingClientRect，动画期间命中区保持稳定。
+ nativeEl.style.left=btnEl.offsetLeft+'px';nativeEl.style.top=btnEl.offsetTop+'px';
+ nativeEl.style.width=w+'px';nativeEl.style.height=h+'px';
+ return true;
+}
+function mountNative(){
+ var row=btnEl.parentElement;if(!row)return null;
+ var input=document.createElement('input');
+ input.type='checkbox';input.setAttribute('switch','');
+ input.id='hwishnative';input.className='wishnative';
+ input.tabIndex=-1;input.setAttribute('aria-hidden','true');input.setAttribute('autocomplete','off');
+ row.appendChild(input);
+ nativeEl=input;
+ if(!placeNative()){input.remove();nativeEl=null;return null}
+ if(window.ResizeObserver){ro=new ResizeObserver(function(){placeNative()});ro.observe(btnEl);ro.observe(row)}
+ wirePress(input,btnEl);
+ input.addEventListener('change',function(){nativeTap('change 事件')});
+ return input;
+}
+try{
+ wirePress(btnEl,btnEl);
+ btnEl.oncontextmenu=function(e){e.preventDefault();log('skip','屏蔽长按系统菜单')};
+ btnEl.onclick=function(e){
+  if(e.detail===0){beginGesture(null);hit('keyboard','键盘激活');endGesture(null);return}
+  nativeTap('click 事件');
+ };
+ var mounted=mode==='native'?mountNative():null;
+ if(mode==='native'&&!mounted){
+  $('state').className='state warn';
+  $('state').textContent='原生 Switch 挂载失败，已回退普通按钮。请把上面的检测结果告我。';
+  log('err','原生开关挂载失败（容器或布局盒不可用），回退普通按钮');
+ }else if(mounted){
+  $('state').className='state ok';
+  $('state').textContent='原生 Switch 已启用：透明覆盖层盖在可见按钮上。轻点应同时计数并触发系统触感。';
+  log('skip','原生 switch 已挂载：命中区域 '+Math.round(parseFloat(mounted.style.width))+'×'+Math.round(parseFloat(mounted.style.height)));
+ }else{
+  $('state').className='state warn';
+  $('state').textContent='当前走普通按钮路径：不会调用标准振动接口，因此 iOS 上多半没有触感。用相同的动作做个对照即可。';
+  log('skip','普通按钮模式（没有覆盖层）');
+ }
+}catch(err){
+ $('state').className='state bad';
+ $('state').textContent='初始化失败：'+(err&&err.message||err);
+ log('err','初始化失败：'+String(err&&err.stack||err));
+}
+window.addEventListener('resize',function(){placeNative()});
+window.addEventListener('orientationchange',function(){placeNative()});
+window.addEventListener('blur',function(){cancelGesture(null,'窗口失焦')});
+document.addEventListener('visibilitychange',function(){if(document.hidden)cancelGesture(null,'页面进入后台')});
+
+$('reset').onclick=function(){
+ count=cycle=repeats=fulls=cancels=byPoint=byChange=0;
+ stopHold('手动清零');gesture=null;seenAny=false;logLines.length=0;
+ logEl.innerHTML='<li class="skip"><empty>已清零，等待触摸…</empty></li>';
+ paint();log('skip','计数与日志已清零');
+};
+$('copy').onclick=function(){
+ var text=logLines.map(function(l){return l.split('|')[1]}).reverse().join('\n');
+ var meta='mode='+mode+'  switch='+probe.w+'x'+probe.h+'  touch='+navigator.maxTouchPoints+'  ua='+ua;
+ var full=meta+'\n---\n'+text;
+ var done=function(){log('skip','日志已复制，共 '+logLines.length+' 行')};
+ if(navigator.clipboard&&navigator.clipboard.writeText){
+  navigator.clipboard.writeText(full).then(done,function(){fallback()});
+ }else fallback();
+ function fallback(){
+  var ta=document.createElement('textarea');
+  ta.value=full;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;left:-9999px';
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');done()}catch(e){log('err','复制失败，请手动长按选择日志文本')}
+  ta.remove();
+ }
+};
+var swapHref=forced?(forced[1]==='native'?'?haptic=button':'?haptic=native'):(mode==='native'?'?haptic=button':'?haptic=native');
+$('swap').href=swapHref;
+$('swap').textContent=swapHref==='?haptic=native'?'切换到原生 Switch':'切换到普通按钮';
+paint();
+})();
+</script>
+</body>
+</html>

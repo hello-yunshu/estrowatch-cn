@@ -282,6 +282,16 @@
 @media(forced-colors:active){#ew4 .wishrow .wish:focus-visible{outline:2px solid Highlight}}
 @media(prefers-reduced-motion:reduce){#ew4 .wishrow .wish:focus-visible{transition:none}}
 
+/* 7.2 iOS 原生 Switch 覆盖层：与可见按钮同级（不嵌套交互控件），绝对铺满整个按钮。
+   只用 opacity:0 隐藏；不得改 appearance 或用 display/visibility/pointer-events 关掉命中，
+   否则系统触感与真实触摸就都没了。焦点环只画在可见按钮表面，覆盖层自己不出环。 */
+#ew4 .wishnative{position:absolute;margin:0;padding:0;border:0;z-index:2;opacity:0;background:transparent;
+  border-radius:999px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;tap-highlight-color:transparent}
+#ew4 .wishnative:focus,#ew4 .wishnative:focus-visible{outline:none}
+/* 覆盖层接管指针后，可见按钮拿不到 :active，用同一个类镜像按下态，保持定稿视觉。 */
+#ew4 .wishrow .wish.is-pressed{transform:none;box-shadow:0 0 0 3px #f3e2ea;background:#f3e2ea}
+#ew4.dark .wishrow .wish.is-pressed{background:#57364a;box-shadow:0 0 0 3px #392734}
+
 /* Wide screens: larger, lower wish button that stays clear of the hero illustration. */
 @media(min-width:800px){
  #ew4 .wishrow{margin-top:34px;min-height:96px;padding-right:clamp(18px,5vw,60px)}
@@ -359,7 +369,9 @@ function applySnapshot(){if(buffered===null||inFlight)return;
  clearTimeout(remoteTimer);remoteTimer=0;
  if(protectedMotion()){remoteTimer=setTimeout(applySnapshot,Math.max(100,800-(performance.now()-lastHit)));return;}
  const n=buffered;buffered=null;confirmed=Math.max(confirmed??0,n);updateWish(true);}
-function stopWishHold(){clearTimeout(holdDelay);clearInterval(holdInterval);holdDelay=holdInterval=0;activePointer=null;holdButton=null;applySnapshot();}
+function stopWishHold(){clearTimeout(holdDelay);clearInterval(holdInterval);holdDelay=holdInterval=0;if(holdButton)holdButton.classList.remove('is-pressed');activePointer=null;holdButton=null;applySnapshot();}
+function cancelGesture(pointerId){markGestureCancelled(pointerId);discardHaptic(pointerId);stopWishHold();}
+function cancelAllGesture(){cancelGesture(null);}
 function paintWish(now=performance.now()){const btn=root.querySelector('#wish'),ring=btn?.querySelector('.wishring');if(!ring)return;let phase='idle',progress=0;if(cycleClicks){phase='collecting';progress=cycleClicks/WISH_GOAL;}else if(now<celebrateUntil){phase='celebrate';progress=1;}else if(retractAt&&now<retractAt+WISH_RETRACT&&!wishReduced.matches){phase='retracting';let t=Math.max(0,Math.min(1,(now-retractAt)/WISH_RETRACT));progress=retractFrom*(1-t)**2;}btn.dataset.phase=phase;ring.style.strokeDashoffset=String(100*(1-progress));ring.style.opacity=progress>0?'1':'0';btn.title=paused?'部分心愿尚未确认，等待重试或恢复网络':cycleClicks?`本圈 ${cycleClicks}/${WISH_GOAL} · 停止点击2秒自动提交`:pendingCount()?'心愿已合并，等待服务器确认':'点击或长按 · 每20次一个小彩蛋';}
 function tickWish(now){frameId=0;paintWish(now);if(now<celebrateUntil||(retractAt&&now<retractAt+WISH_RETRACT))frameId=requestAnimationFrame(tickWish);}
 function wakeWish(){if(!frameId)frameId=requestAnimationFrame(tickWish);}
@@ -381,25 +393,151 @@ async function flushWish(){if(wishBusy||!pendingCount()||paused||(!PREVIEW&&(!ap
 }finally{if(epoch===generation){wishBusy=false;updateWish();paintWish();scheduleSend();}}}
 function closeCycle(full){clearTimeout(idleTimer);if(!cycleClicks)return;let now=performance.now();if(full){celebrateUntil=now+(wishReduced.matches?0:210);retractAt=0;}else{celebrateUntil=0;retractFrom=cycleClicks/WISH_GOAL;retractAt=now;}cycleClicks=0;paintWish(now);wakeWish();scheduleSend();}
 function wishEgg(btn){if(wishReduced.matches)return;const orb=btn.querySelector('.wishorb');orb.getAnimations().forEach(a=>a.cancel());orb.animate([{transform:'scale(1)'},{transform:'scale(1.2) rotate(-9deg)',offset:.36},{transform:'scale(.98) rotate(5deg)',offset:.72},{transform:'scale(1)'}],{duration:370,easing:'ease-out'});btn.querySelector('.wish-egg')?.remove();const egg=document.createElement('span');egg.className='wish-egg';egg.setAttribute('aria-hidden','true');egg.innerHTML=Array.from({length:6},(_,i)=>`<i style="--a:${i*60}deg;--r:${25+(i%2)*9}px">${i%2?'✦':'♡'}</i>`).join('');orb.append(egg);setTimeout(()=>egg.remove(),520);}
-// 7.2 震动：渐进增强，两档；由本地 wishHit 的结果触发（不是 ACK）。
-// 自动更新、ACK、广播、载入、被拒绝都不震；同手势去重；不排队、不连续震。
-// 去重按「手势」而不是按时间：同一次按下（含长按连发）只震一下，抬手后重新计数。
-let hapticGesture=null,hapticDone=false,hapticPending=0;
+// 7.2 触觉反馈：两条互斥路径，都是渐进增强。
+// (1) iOS/iPadOS 触屏：透明原生 <input type="checkbox" switch> 覆盖在可见按钮上，由真实触摸
+//     触发系统级触感。该方案已由用户在实体 iPhone 上实测确认；此路径不再调用标准振动接口
+//     （iOS 也不支持），避免双重反馈。
+// (2) 其他支持 Vibration API 的浏览器：每次有效点击独立尝试一次——普通 8ms、满圈 25ms
+//     （替代该次 8ms，不叠加），长按的每次有效计数同样尝试。这里不再按 pointerId 对整段手势
+//     去重，否则长按只会震一次。
+// 自动更新、ACK、广播、载入、无效操作都不触发；不排队、不连续震。
+let nativeHaptic=false,hapticCompensate=0,hapticOwner=null;
 function vibrate(ms){try{return Boolean(navigator.vibrate&&navigator.vibrate(ms))}catch{return false}}
 function wishHaptic(ms,pointerId){
- if(wishReduced.matches)return;
- if(pointerId!=null){
-  if(hapticGesture===pointerId&&hapticDone)return; // 同一手势只震一次
-  hapticGesture=pointerId;hapticDone=true;
- }
- if(vibrate(ms)){hapticPending=0;return}
- // 部分触屏浏览器在 pointerdown 阶段还不认用户激活：留到同一手势的 pointerup 再试一次。
- hapticPending=pointerId==null?0:ms;
+ if(nativeHaptic||wishReduced.matches)return;
+ if(vibrate(ms))return;
+ // 首次没成功（用户激活不足或系统拒绝）时，只给这一次真实手势留一次补偿机会，不排队。
+ if(pointerId==null)return;
+ if(!hapticCompensate){hapticCompensate=ms;hapticOwner=pointerId;}
+ else if(hapticOwner===pointerId&&ms>hapticCompensate)hapticCompensate=ms;
 }
-function endHaptic(pointerId){const ms=hapticPending;hapticPending=0;if(pointerId===hapticGesture){hapticGesture=null;hapticDone=false;}if(ms&&pointerId!=null)vibrate(ms);}
+// 只在同一手势的正常抬手（pointerup）调用；取消、滑出、后台一律 discard。
+function flushHaptic(pointerId){
+ const ms=hapticCompensate,owner=hapticOwner;hapticCompensate=0;hapticOwner=null;
+ if(ms&&(pointerId==null||owner===pointerId))vibrate(ms);
+}
+function discardHaptic(pointerId){if(pointerId==null||hapticOwner===pointerId){hapticCompensate=0;hapticOwner=null;}}
+
+// 单一手势状态机：一次真实手势会依次产生 pointerdown → pointerup → 原生 change → click。
+// 只有 pointerdown（或没有 pointerdown 时的 change/click 回退）结算计数，其余来源只去重；
+// 取消后的迟到 change 不得再加一次。
+const GESTURE_DOCK_MS=1500;
+let gesture=null,btWish=null;
+function beginGesture(pointerId){gesture={id:pointerId,at:performance.now(),closedAt:0,counted:false,cancelled:false};return gesture;}
+function endGesture(pointerId){
+ const g=gesture;if(!g||(pointerId!=null&&g.id!==pointerId))return;
+ g.counted=true;g.closedAt=performance.now();
+}
+function markGestureCancelled(pointerId){
+ const g=gesture;if(!g||(pointerId!=null&&g.id!==pointerId))return;
+ g.cancelled=true;g.closedAt=performance.now();
+}
+function gestureDocked(){const g=gesture;if(!g)return false;return performance.now()-(g.closedAt||g.at)<GESTURE_DOCK_MS;}
+// 原生 change / 真实 click 的统一入口：本手势已结算或已取消就只吞掉事件。
+function nativeTap(){
+ const btn=btWish||root.querySelector('#wish');if(!btn)return;
+ if(gestureDocked())return;
+ beginGesture(null);wishHit(btn,null);endGesture(null);
+}
+
+// iOS 原生 Switch：只做「能不能真的渲染成开关」的能力检测，不靠 UA 版本号猜。
+function switchRenders(){
+ try{
+  const probe=document.createElement('input');
+  probe.type='checkbox';probe.setAttribute('switch','');
+  probe.style.cssText='position:absolute;left:-9999px;top:0;opacity:0;pointer-events:none';
+  document.body.appendChild(probe);
+  const w=probe.offsetWidth,h=probe.offsetHeight;
+  probe.remove();
+  return w>=30&&h>=18; // 普通 checkbox 约 13px，原生 switch 约 51×31
+ }catch{return false}
+}
+// 手动回退：?haptic=button 走普通按钮，?haptic=native 强制启用（仅供桌面自动化测试）。
+function wantNativeSwitch(){
+ if(PREVIEW||wishReduced.matches)return false;
+ const forced=/[?&]haptic=(native|button)\b/.exec(location.search);
+ if(forced)return forced[1]==='native';
+ const ua=navigator.userAgent||'';
+ const touch=(navigator.maxTouchPoints||0)>0||'ontouchstart' in window;
+ const ios=/iP(hone|ad|od)/.test(ua)||(/Macintosh/.test(ua)&&touch); // iPadOS 13+ 桌面 UA
+ return ios&&touch&&switchRenders();
+}
+let nativeInput=null,nativeBtn=null,nativeRO=null;
+// 命中区域取布局盒（offset*），不取动画后的 getBoundingClientRect：动画期间保持稳定。
+function placeNativeNow(){
+ if(!nativeInput||!nativeBtn||!nativeBtn.isConnected)return false;
+ const w=nativeBtn.offsetWidth,h=nativeBtn.offsetHeight;if(!w||!h)return false;
+ nativeInput.style.left=nativeBtn.offsetLeft+'px';
+ nativeInput.style.top=nativeBtn.offsetTop+'px';
+ nativeInput.style.width=w+'px';
+ nativeInput.style.height=h+'px';
+ return true;
+}
+function mountNativeSwitch(btn,wire){
+ if(!wantNativeSwitch())return null;
+ const row=btn.parentElement;if(!row)return null;
+ const input=document.createElement('input');
+ input.type='checkbox';input.setAttribute('switch','');
+ input.id='wishnative';input.className='wishnative';
+ input.tabIndex=-1;input.setAttribute('aria-hidden','true');input.setAttribute('autocomplete','off');
+ row.appendChild(input);
+ nativeInput=input;nativeBtn=btn;
+ if(!placeNativeNow()){input.remove();nativeInput=nativeBtn=null;return null;}
+ nativeHaptic=true;
+ // 每次重绘都重挂，命中区域随布局同步；不销毁重建 input 的做法只针对单次计数。
+ if(nativeRO){try{nativeRO.disconnect()}catch{}}
+ if(window.ResizeObserver){nativeRO=new ResizeObserver(()=>placeNativeNow());nativeRO.observe(btn);nativeRO.observe(row);}
+ wire(input,btn);
+ // change 是 iOS 上最可靠的信号：pointerdown 已结算时它只做去重。
+ input.addEventListener('change',()=>nativeTap());
+ return input;
+}
 function wishHit(btn,pointerId){markActivity();if(pendingCount()>=MAX_QUEUE||currentWish()===Number.MAX_SAFE_INTEGER){btn.title='待确认队列已满，请稍后再试';return;}lastHit=performance.now();settleNumber();clearTimeout(idleTimer);retractAt=0;celebrateUntil=0;if(!unsent)firstUnsent=lastHit;unsent++;cycleClicks++;persistWish();const full=cycleClicks===WISH_GOAL;updateWish();if(full){closeCycle(true);wishEgg(btn);}else{paintWish();idleTimer=setTimeout(()=>closeCycle(false),WISH_IDLE);}if(unsent>=100||lastHit-firstUnsent>=5000)scheduleSend();wishHaptic(full?WISH_HAPTIC_FULL_MS:WISH_HAPTIC_LIGHT_MS,pointerId);if(wishReduced.matches)return;
  btn.getAnimations().filter(a=>a.effect?.target===btn).forEach(a=>a.cancel());btn.animate([{transform:'scale(.955)'},{transform:'scale(1.025)',offset:.44},{transform:'scale(1)'}],{duration:165,easing:'cubic-bezier(.2,.75,.25,1)'});const num=btn.querySelector('.wishcount');num.getAnimations().filter(a=>a.effect?.target===num).forEach(a=>a.cancel());num.animate([{transform:'translateY(.6px) scale(1.02,.93)'},{transform:'translateY(-2px) scale(1.035,1.07)',offset:.32},{transform:'translateY(.6px) scale(.99,.985)',offset:.67},{transform:'translateY(-.15px) scale(1.005,1.01)',offset:.85},{transform:'none'}],{duration:190,easing:'linear'});const pop=document.createElement('span');pop.className='wishpop';pop.setAttribute('aria-hidden','true');pop.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+wishIcons[Math.floor(Math.random()*wishIcons.length)]+'</svg><span>+1</span>';pop.style.setProperty('--dx',(-32+Math.random()*66)+'px');pop.style.setProperty('--dy',(-64-Math.random()*20)+'px');pop.style.setProperty('--rot',(-13+Math.random()*26)+'deg');while(btn.querySelectorAll('.wishpop').length>=12)btn.querySelector('.wishpop').remove();btn.append(pop);setTimeout(()=>pop.remove(),900);}
-function bindWish(){const btn=root.querySelector('#wish');btn.onpointerdown=e=>{if(e.button!==0||!e.isPrimary||activePointer!==null)return;activePointer=e.pointerId;holdButton=btn;try{btn.setPointerCapture(e.pointerId)}catch{}wishHit(btn,e.pointerId);holdDelay=setTimeout(()=>{if(holdButton===btn&&btn.isConnected){wishHit(btn,e.pointerId);holdInterval=setInterval(()=>{if(holdButton===btn&&btn.isConnected&&!document.hidden)wishHit(btn,activePointer);else stopWishHold()},125)}},400)};btn.onpointermove=e=>{if(e.pointerId!==activePointer)return;const r=btn.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)stopWishHold()};btn.onpointerup=e=>{if(e.pointerId===activePointer||e.pointerId===hapticGesture){endHaptic(e.pointerId);stopWishHold()}};btn.onpointercancel=btn.onlostpointercapture=btn.onpointerup;btn.oncontextmenu=e=>e.preventDefault();btn.onclick=e=>{if(e.detail===0)wishHit(btn,null)};updateWish();paintWish();}
+function wirePress(el,btn){
+ el.onpointerdown=e=>{
+  if(e.button!==0||!e.isPrimary||activePointer!==null)return;
+  activePointer=e.pointerId;holdButton=btn;btn.classList.add('is-pressed');
+  beginGesture(e.pointerId);
+  try{btn.setPointerCapture(e.pointerId)}catch{}
+  wishHit(btn,e.pointerId);
+  if(gesture)gesture.counted=true;
+  holdDelay=setTimeout(()=>{
+   if(holdButton===btn&&btn.isConnected){
+    wishHit(btn,e.pointerId);
+    holdInterval=setInterval(()=>{
+     if(holdButton===btn&&btn.isConnected&&!document.hidden)wishHit(btn,activePointer);
+     else stopWishHold();
+    },125);
+   }
+  },400);
+ };
+ el.onpointermove=e=>{
+  if(e.pointerId!==activePointer)return;
+  const r=btn.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)cancelGesture(e.pointerId);
+ };
+ el.onpointerup=e=>{
+  if(e.pointerId!==activePointer)return;
+  flushHaptic(e.pointerId); // 只有这次手势真的没震成功时才补一次
+  endGesture(e.pointerId);
+  stopWishHold();
+ };
+ el.onpointercancel=e=>cancelGesture(e.pointerId);
+ el.onlostpointercapture=e=>{if(e.pointerId===activePointer)cancelGesture(e.pointerId)};
+}
+window.addEventListener('resize',()=>placeNativeNow());window.addEventListener('orientationchange',()=>placeNativeNow());
+function bindWish(){
+ const btn=root.querySelector('#wish');btWish=btn;
+ wirePress(btn,btn);
+ btn.oncontextmenu=e=>e.preventDefault();
+ btn.onclick=e=>{
+  if(e.detail===0){beginGesture(null);wishHit(btn,null);endGesture(null);return} // 键盘 Space/Enter
+  nativeTap();                                                                // 鼠标/触屏回退
+ };
+ mountNativeSwitch(btn,wirePress);
+ updateWish();paintWish();
+}
 // Read transport: one hibernating WebSocket for the whole page, no polling while healthy.
 // 0–2min apply immediately, 2–5min merge & show at most every 30s, 5–10min every 60s, 10min sleep.
 const LIVE_TIMEOUT=8000,LIVE_STABLE=30000,LIVE_BACKOFF_MAX=60000,DEGRADE_EVERY=180000,DEGRADE_LIMIT=5,SLEEP_MS=600000;
@@ -519,14 +657,14 @@ function wantConnection(){
 function wakeLive(){armSleep();if(!wantLive())return;wantConnection();if(remotePending!==null)flushRemote();}
 function markActivity(){const now=performance.now(),was=now-lastActivity>=SLEEP_MS;lastActivity=now;armSleep();if(was){wakeLive();return;}if(!liveWs&&!liveTimer)wantConnection();if(remotePending!==null)flushRemote();if(paused&&retries>=6&&now-lastSend>60000){retries=0;retryAt=0;paused=false;scheduleSend();}}
 for(const event of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(event,e=>{if(e.isTrusted)markActivity()},{passive:true});
-window.addEventListener('blur',stopWishHold);
-document.addEventListener('visibilitychange',()=>{if(document.hidden){stopWishHold();closeCycle(false);persistWish();closeLive();}else{lastActivity=performance.now();armSleep();wakeLive();if(buffered!==null)applySnapshot();else updateWish();scheduleSend();}});
+window.addEventListener('blur',()=>cancelAllGesture());
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAllGesture();closeCycle(false);persistWish();closeLive();}else{lastActivity=performance.now();armSleep();wakeLive();if(buffered!==null)applySnapshot();else updateWish();scheduleSend();}});
 window.addEventListener('offline',()=>{closeLive();});
 window.addEventListener('online',()=>{lastActivity=performance.now();if(retries<6)paused=false;wakeLive();scheduleSend();});
 window.addEventListener('pagehide',()=>{persistWish();closeLive();});
 window.addEventListener('pageshow',e=>{if(e.persisted){lastActivity=performance.now();wakeLive();if(buffered!==null)applySnapshot();else updateWish();scheduleSend();}});
 const systemTheme=matchMedia("(prefers-color-scheme: dark)");let themeMode="auto";try{const v=localStorage.getItem("ew-theme-v1");if(["auto","light","dark"].includes(v))themeMode=v}catch{};const themeIcons={auto:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>`,light:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>`,dark:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/></svg>`};const themeNames={auto:"跟随系统",light:"浅色",dark:"深色"};let dark=themeMode==="dark"||(themeMode==="auto"&&systemTheme.matches),pro=/\/professional\/(?:index\.html)?$/.test(location.pathname),filter='全部',selected=null,opened=new Set(),saved=new Set(),about=false,privacyOpen=false;try{saved=new Set(JSON.parse(localStorage.getItem('ew-saved-v1')||'[]'))}catch{};const hue=p=>({spray:'green',combo:'rose',supply:'ochre',patch:'purple'}[p.color]);
-function render(){stopWishHold();root.className=dark?'dark':'';let rows=history.filter(p=>(!selected||(pro?selected===p.id:memberOf(p.id)===selected))&&(filter==='全部'||(filter==='我的关注'?isSaved(memberOf(p.id)):p.type===filter))).sort((a,b)=>b.date.localeCompare(a.date));rows=rows.filter((p,i,all)=>all.findIndex(q=>q.eventId===p.eventId)===i);root.innerHTML=`<div class="nav"><div class="brand"><span class="brandmark"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5 13h4l2-5 3 8 2-3h3"/></svg></span>EstroWatch <span class="muted">CN</span></div><div class="tools"><button class="tool" id="mode">${pro?'普通视图':'专业视图'}</button><div class="theme-wrap"><button class="tool" id="theme" aria-label="主题：${themeNames[themeMode]}" title="主题：${themeNames[themeMode]}" aria-expanded="false">${themeIcons[themeMode]}<span class="theme-current">${themeMode==="auto"?"自动":themeNames[themeMode]}</span><svg class="theme-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div class="theme-menu" id="theme-menu" hidden>${Object.keys(themeNames).map(m=>`<button data-theme="${m}" aria-pressed="${m===themeMode}">${themeIcons[m]}<span>${themeNames[m]}</span>${m===themeMode?`<svg class="theme-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>`:""}</button>`).join("")}</div></div></div></div><div class="main"><div class="hero"><div class="hero-copy"><div class="kicker">ESTROGEN WATCH · CHINA</div><h1><span>中国雌激素</span><wbr><span>动态追踪</span></h1><p class="desc">关注新产品，记录每一步进展。</p></div><div class="hero-art" aria-hidden="true">${art}</div><div class="wishrow"><div class="live"><span class="dot"></span>资料截至 ${esc(monitor.lastPublished||'暂无')}</div><button class="wish" id="wish" type="button" title="交互预览 · 点击或长按" aria-label="求求了，快上市"><span class="wishorb" aria-hidden="true"><span>🙏</span><svg viewBox="0 0 38 38"><circle class="wishring" cx="19" cy="19" r="17.5" pathLength="100"/></svg></span><span class="wishlabel">求求了，快上市</span><span class="wishcount" id="wishcount"><span class="wishnumber" id="wishnumber">${compactWish(currentWish())}</span></span></button></div></div>${pro?`<div class="professional"><div class="kicker">PROFESSIONAL VIEW</div><h2>产品与证据索引</h2><p class="desc">按产品查看当前证据、登记编号及后续观察节点。</p><table><thead><tr><th>产品</th><th>当前阶段</th><th>证据</th></tr></thead><tbody>${products.map(p=>`<tr><td>${p.n}</td><td>${p.s}</td><td><a href="${p.url}" target="_blank" rel="noopener noreferrer">${p.ref}</a></td></tr>`).join('')}</tbody></table><p class="muted"><a href="products.csv">CSV 导出</a> · <a href="products.json">JSON 数据</a> · <a href="status.json">监测状态</a></p></div>`:`<div class="featured"><div class="featured-copy"><div class="kicker">LATEST UPDATE · ${newest?newest.date.slice(5):'—'}</div><h2>${newest?newest.n:'暂无已核验动态'}</h2><p class="desc">${newest?newest.desc:'等待公开资料核验。'}</p><button class="link" id="featured">了解这次进展 ↗</button></div><div class="art" aria-hidden="true"><svg viewBox="0 0 140 112" fill="none"><circle cx="80" cy="57" r="48" fill="var(--card)" opacity=".34"/><g transform="rotate(-9 60 57)"><rect x="23" y="21" width="68" height="76" rx="9" fill="var(--card)" stroke="currentColor" stroke-width="1.4"/><rect x="33" y="32" width="48" height="10" rx="3" fill="var(--lav)"/><path d="M35 50h29m-29 7h22" stroke="currentColor" opacity=".55" stroke-linecap="round"/><rect x="35" y="65" width="24" height="22" rx="5" fill="var(--lav)" stroke="currentColor"/><path d="M40 76h14" stroke="currentColor" stroke-dasharray="2 2"/></g><g transform="rotate(8 100 77)"><rect x="77" y="54" width="45" height="45" rx="9" fill="var(--mint)" stroke="var(--green)"/><path d="M85 85l10-10 8 4 11-15m-9 0h9v9" stroke="var(--green)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g><path d="M112 17v12m-6-6h12M13 65v8m-4-4h8" stroke="var(--rose)" stroke-width="1.7" stroke-linecap="round"/></svg></div></div><div class="sectionhead"><div><h2>正在关注</h2><p class="muted">看看它们走到哪一步了</p></div><button class="link" id="favorites">☆ 我的关注 ${savedGroupCount()||''}</button></div><div class="watch">${displayProducts.map(p=>`<div class="product ${selected===p.id?'selected':''}"><button class="star ${isSaved(p.id)?'saved':''}" data-save="${p.id}" aria-label="关注${p.n}">${isSaved(p.id)?'★':'☆'}</button><button data-product="${p.id}" style="border:0;background:none;padding:0;text-align:left;width:100%"><div class="picon ${p.color}">${p.type==='喷雾剂'?spray:patch}</div><h3>${p.n}</h3><p class="muted">${p.type}</p><div class="state" style="color:var(--${hue(p)})">${p.s}</div></button></div>`).join('')}</div>`}<div id="timeline-title" class="sectionhead"><h2>${selected?((displayProducts.find(p=>p.id===selected)||products.find(p=>p.id===selected))?.n||'')+' · 进展':'进展时间线'}</h2>${selected?'<button id="reset" class="link">查看全部</button>':'<span class="muted">最新优先</span>'}</div><div class="tabs">${['全部','贴片','复方及序贯贴片','喷雾剂','我的关注'].map(t=>`<button class="tab ${filter===t?'on':''}" data-filter="${t}">${t}</button>`).join('')}</div><div class="timeline">${rows.length?rows.map(p=>`<div class="event"><span class="node" style="background:var(--${hue(p)})"></span><div class="date">${p.date}</div><div class="entry"><div class="entrytop"><span class="muted">${p.c}</span><span class="tag ${p.color}">${p.s}</span></div><h3>${p.n}</h3><p class="desc">${p.desc}</p><div class="next">→ 接下来 · ${p.next}</div><button class="link" data-evidence="${p.eventId}">${opened.has(p.eventId)?'收起证据 −':'查看消息来源 ＋'}</button>${opened.has(p.eventId)||pro?`<div class="evidence"><strong>${p.ref}</strong><p>${p.e}</p><a href="${p.url}" target="_blank" rel="noopener noreferrer">${'阅读来源'} ↗</a></div>`:''}</div></div>`).join(''):'<div class="empty">还没有关注的产品，点击产品卡片上的星星即可添加。</div>'}</div><div class="monitor"><div class="mini"><span style="color:var(--green)">◉</span> <strong>自动追踪</strong><p class="muted">${esc(monitor.summary||'计划每日检查公开信息')}</p><p class="muted">${esc(monitor.lastRun||'尚未运行')}</p></div><div class="mini"><span style="color:var(--rose)">◔</span> <strong>RSS 订阅</strong><p class="muted">不错过重要的新消息</p><p class="muted">${monitor.rss?'<a href="rss.xml">RSS 订阅 ↗</a>':'尚未启用'}</p></div></div><button class="link" id="about">${about?'收起项目说明 −':'关于数据与追踪方式 ＋'}</button>${about?'<div class="evidence">计划追踪国家药监局、药审中心、临床登记及药企公告。自动更新须经过证据校验，存在疑义的消息进入待审核队列。现有产品供应与新品审批分别记录。<p><a href="status.json">查看数据源检查状态</a></p></div>':''}<div class="privacy-actions"><button class="link" id="privacy" aria-expanded="${privacyOpen}">${privacyOpen?'收起隐私说明 −':'隐私说明 ＋'}</button><button class="link" id="clear-local">清除本地记录</button></div>${privacyOpen?`<div class="privacy-copy">本站无需注册，不主动收集姓名、联系方式或用药情况。关注与主题仅保存在浏览器；清除本地记录不会撤销已确认的心愿。${PREVIEW?'此预览的计数与自动更新均为本地模拟，不连接生产计数服务。':'公开计数快照仅包含累计数和更新时间；许愿接口以随机批次去重，IP 用于限流，托管平台可能处理必要网络请求信息。批次保留期限以实际部署说明为准。'}<p>当前${PREVIEW?'模拟':''}累计计数：${currentWish()?.toLocaleString('zh-CN')??'尚未取得'}${pendingCount()?'（含待确认心愿）':''}</p></div>`:''}<div class="footer">EstroWatch CN · 开放信息追踪项目<br>不提供用药建议 · 公开资料观察<div class="footer-credit"><span>由 <strong>云云朮</strong> 维护</span><a href="https://x.com/yunyunyshu" target="_blank" rel="noopener noreferrer" aria-label="云云朮的 X 主页"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.9 2H22l-6.8 7.8L23.2 22h-6.3l-4.9-7.4L5.5 22H2.3l7.3-8.4L1.9 2h6.5l4.4 6.7L18.9 2ZM17.8 20h1.7L7.5 4H5.7Z"/></svg>X</a><a href="https://github.com/hello-yunshu/estrowatch-cn" target="_blank" rel="noopener noreferrer" aria-label="EstroWatch CN GitHub 仓库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-4 1-4-2-6-2m12 5v-4a3 3 0 0 0-1-2.3c3.3-.4 6.8-1.6 6.8-7.3A5.7 5.7 0 0 0 19.3 4a5.3 5.3 0 0 0-.1-4S18 0 15 2a15 15 0 0 0-6 0C6 0 4.8 0 4.8 0a5.3 5.3 0 0 0-.1 4 5.7 5.7 0 0 0-1.5 4.4c0 5.7 3.5 6.9 6.8 7.3A3 3 0 0 0 9 18v4" transform="translate(0 1) scale(.95)"/></svg>GitHub</a></div></div></div>`;
+function render(){cancelAllGesture();root.className=dark?'dark':'';let rows=history.filter(p=>(!selected||(pro?selected===p.id:memberOf(p.id)===selected))&&(filter==='全部'||(filter==='我的关注'?isSaved(memberOf(p.id)):p.type===filter))).sort((a,b)=>b.date.localeCompare(a.date));rows=rows.filter((p,i,all)=>all.findIndex(q=>q.eventId===p.eventId)===i);root.innerHTML=`<div class="nav"><div class="brand"><span class="brandmark"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5 13h4l2-5 3 8 2-3h3"/></svg></span>EstroWatch <span class="muted">CN</span></div><div class="tools"><button class="tool" id="mode">${pro?'普通视图':'专业视图'}</button><div class="theme-wrap"><button class="tool" id="theme" aria-label="主题：${themeNames[themeMode]}" title="主题：${themeNames[themeMode]}" aria-expanded="false">${themeIcons[themeMode]}<span class="theme-current">${themeMode==="auto"?"自动":themeNames[themeMode]}</span><svg class="theme-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div class="theme-menu" id="theme-menu" hidden>${Object.keys(themeNames).map(m=>`<button data-theme="${m}" aria-pressed="${m===themeMode}">${themeIcons[m]}<span>${themeNames[m]}</span>${m===themeMode?`<svg class="theme-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>`:""}</button>`).join("")}</div></div></div></div><div class="main"><div class="hero"><div class="hero-copy"><div class="kicker">ESTROGEN WATCH · CHINA</div><h1><span>中国雌激素</span><wbr><span>动态追踪</span></h1><p class="desc">关注新产品，记录每一步进展。</p></div><div class="hero-art" aria-hidden="true">${art}</div><div class="wishrow"><div class="live"><span class="dot"></span>资料截至 ${esc(monitor.lastPublished||'暂无')}</div><button class="wish" id="wish" type="button" title="交互预览 · 点击或长按" aria-label="求求了，快上市"><span class="wishorb" aria-hidden="true"><span>🙏</span><svg viewBox="0 0 38 38"><circle class="wishring" cx="19" cy="19" r="17.5" pathLength="100"/></svg></span><span class="wishlabel">求求了，快上市</span><span class="wishcount" id="wishcount"><span class="wishnumber" id="wishnumber">${compactWish(currentWish())}</span></span></button></div></div>${pro?`<div class="professional"><div class="kicker">PROFESSIONAL VIEW</div><h2>产品与证据索引</h2><p class="desc">按产品查看当前证据、登记编号及后续观察节点。</p><table><thead><tr><th>产品</th><th>当前阶段</th><th>证据</th></tr></thead><tbody>${products.map(p=>`<tr><td>${p.n}</td><td>${p.s}</td><td><a href="${p.url}" target="_blank" rel="noopener noreferrer">${p.ref}</a></td></tr>`).join('')}</tbody></table><p class="muted"><a href="products.csv">CSV 导出</a> · <a href="products.json">JSON 数据</a> · <a href="status.json">监测状态</a></p></div>`:`<div class="featured"><div class="featured-copy"><div class="kicker">LATEST UPDATE · ${newest?newest.date.slice(5):'—'}</div><h2>${newest?newest.n:'暂无已核验动态'}</h2><p class="desc">${newest?newest.desc:'等待公开资料核验。'}</p><button class="link" id="featured">了解这次进展 ↗</button></div><div class="art" aria-hidden="true"><svg viewBox="0 0 140 112" fill="none"><circle cx="80" cy="57" r="48" fill="var(--card)" opacity=".34"/><g transform="rotate(-9 60 57)"><rect x="23" y="21" width="68" height="76" rx="9" fill="var(--card)" stroke="currentColor" stroke-width="1.4"/><rect x="33" y="32" width="48" height="10" rx="3" fill="var(--lav)"/><path d="M35 50h29m-29 7h22" stroke="currentColor" opacity=".55" stroke-linecap="round"/><rect x="35" y="65" width="24" height="22" rx="5" fill="var(--lav)" stroke="currentColor"/><path d="M40 76h14" stroke="currentColor" stroke-dasharray="2 2"/></g><g transform="rotate(8 100 77)"><rect x="77" y="54" width="45" height="45" rx="9" fill="var(--mint)" stroke="var(--green)"/><path d="M85 85l10-10 8 4 11-15m-9 0h9v9" stroke="var(--green)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g><path d="M112 17v12m-6-6h12M13 65v8m-4-4h8" stroke="var(--rose)" stroke-width="1.7" stroke-linecap="round"/></svg></div></div><div class="sectionhead"><div><h2>正在关注</h2><p class="muted">看看它们走到哪一步了</p></div><button class="link" id="favorites">☆ 我的关注 ${savedGroupCount()||''}</button></div><div class="watch">${displayProducts.map(p=>`<div class="product ${selected===p.id?'selected':''}"><button class="star ${isSaved(p.id)?'saved':''}" data-save="${p.id}" aria-label="关注${p.n}">${isSaved(p.id)?'★':'☆'}</button><button data-product="${p.id}" style="border:0;background:none;padding:0;text-align:left;width:100%"><div class="picon ${p.color}">${p.type==='喷雾剂'?spray:patch}</div><h3>${p.n}</h3><p class="muted">${p.type}</p><div class="state" style="color:var(--${hue(p)})">${p.s}</div></button></div>`).join('')}</div>`}<div id="timeline-title" class="sectionhead"><h2>${selected?((displayProducts.find(p=>p.id===selected)||products.find(p=>p.id===selected))?.n||'')+' · 进展':'进展时间线'}</h2>${selected?'<button id="reset" class="link">查看全部</button>':'<span class="muted">最新优先</span>'}</div><div class="tabs">${['全部','贴片','复方及序贯贴片','喷雾剂','我的关注'].map(t=>`<button class="tab ${filter===t?'on':''}" data-filter="${t}">${t}</button>`).join('')}</div><div class="timeline">${rows.length?rows.map(p=>`<div class="event"><span class="node" style="background:var(--${hue(p)})"></span><div class="date">${p.date}</div><div class="entry"><div class="entrytop"><span class="muted">${p.c}</span><span class="tag ${p.color}">${p.s}</span></div><h3>${p.n}</h3><p class="desc">${p.desc}</p><div class="next">→ 接下来 · ${p.next}</div><button class="link" data-evidence="${p.eventId}">${opened.has(p.eventId)?'收起证据 −':'查看消息来源 ＋'}</button>${opened.has(p.eventId)||pro?`<div class="evidence"><strong>${p.ref}</strong><p>${p.e}</p><a href="${p.url}" target="_blank" rel="noopener noreferrer">${'阅读来源'} ↗</a></div>`:''}</div></div>`).join(''):'<div class="empty">还没有关注的产品，点击产品卡片上的星星即可添加。</div>'}</div><div class="monitor"><div class="mini"><span style="color:var(--green)">◉</span> <strong>自动追踪</strong><p class="muted">${esc(monitor.summary||'计划每日检查公开信息')}</p><p class="muted">${esc(monitor.lastRun||'尚未运行')}</p></div><div class="mini"><span style="color:var(--rose)">◔</span> <strong>RSS 订阅</strong><p class="muted">不错过重要的新消息</p><p class="muted">${monitor.rss?'<a href="rss.xml">RSS 订阅 ↗</a>':'尚未启用'}</p></div></div><button class="link" id="about">${about?'收起项目说明 −':'关于数据与追踪方式 ＋'}</button>${about?'<div class="evidence">计划追踪国家药监局、药审中心、临床登记及药企公告。自动更新须经过证据校验，存在疑义的消息进入待审核队列。现有产品供应与新品审批分别记录。<p><a href="status.json">查看数据源检查状态</a></p></div>':''}<div class="privacy-actions"><button class="link" id="privacy" aria-expanded="${privacyOpen}">${privacyOpen?'收起隐私说明 −':'隐私说明 ＋'}</button><button class="link" id="clear-local">清除本地记录</button></div>${privacyOpen?`<div class="privacy-copy">本站无需注册，不主动收集姓名、联系方式或用药情况。关注与主题仅保存在浏览器；清除本地记录不会撤销已确认的心愿。${PREVIEW?'此预览的计数与自动更新均为本地模拟，不连接生产计数服务。':'公开计数快照仅包含累计数和更新时间；许愿接口以随机批次去重，IP 用于限流，托管平台可能处理必要网络请求信息。批次保留期限以实际部署说明为准。'}<p>当前${PREVIEW?'模拟':''}累计计数：${currentWish()?.toLocaleString('zh-CN')??'尚未取得'}${pendingCount()?'（含待确认心愿）':''}</p></div>`:''}<div class="footer">EstroWatch CN · 开放信息追踪项目<br>不提供用药建议 · 公开资料观察<div class="footer-credit"><span>由 <strong>云云朮</strong> 维护</span><a href="https://x.com/yunyunyshu" target="_blank" rel="noopener noreferrer" aria-label="云云朮的 X 主页"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.9 2H22l-6.8 7.8L23.2 22h-6.3l-4.9-7.4L5.5 22H2.3l7.3-8.4L1.9 2h6.5l4.4 6.7L18.9 2ZM17.8 20h1.7L7.5 4H5.7Z"/></svg>X</a><a href="https://github.com/hello-yunshu/estrowatch-cn" target="_blank" rel="noopener noreferrer" aria-label="EstroWatch CN GitHub 仓库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-4 1-4-2-6-2m12 5v-4a3 3 0 0 0-1-2.3c3.3-.4 6.8-1.6 6.8-7.3A5.7 5.7 0 0 0 19.3 4a5.3 5.3 0 0 0-.1-4S18 0 15 2a15 15 0 0 0-6 0C6 0 4.8 0 4.8 0a5.3 5.3 0 0 0-.1 4 5.7 5.7 0 0 0-1.5 4.4c0 5.7 3.5 6.9 6.8 7.3A3 3 0 0 0 9 18v4" transform="translate(0 1) scale(.95)"/></svg>GitHub</a></div></div></div>`;
 bindWish();
 const themeButton=root.querySelector('#theme'),themeMenu=root.querySelector('#theme-menu');const closeTheme=()=>{themeMenu.hidden=true;themeButton.setAttribute('aria-expanded','false')};themeButton.onclick=()=>{themeMenu.hidden=!themeMenu.hidden;themeButton.setAttribute('aria-expanded',String(!themeMenu.hidden))};themeMenu.querySelectorAll('[data-theme]').forEach(b=>b.onclick=()=>{themeMode=b.dataset.theme;try{localStorage.setItem('ew-theme-v1',themeMode)}catch{};dark=themeMode==='dark'||(themeMode==='auto'&&systemTheme.matches);render();root.querySelector('#theme').focus()});root.onclick=e=>{if(!e.target.closest('.theme-wrap'))closeTheme()};root.onkeydown=e=>{if(e.key==='Escape'&&!themeMenu.hidden){closeTheme();themeButton.focus()}};root.querySelector('#mode').onclick=()=>{if(PREVIEW){pro=!pro;selected=null;render()}else location.href=pro?new URL('./',document.baseURI).href:new URL('professional/',document.baseURI).href};root.querySelectorAll('[data-product]').forEach(b=>b.onclick=()=>{selected=selected===b.dataset.product?null:b.dataset.product;filter='全部';render();root.querySelector('#timeline-title').scrollIntoView({behavior:'smooth',block:'nearest'})});root.querySelectorAll('[data-save]').forEach(b=>b.onclick=()=>{let id=b.dataset.save;const on=isSaved(id);for(const m of id===groupId?groupMembers:[id])on?saved.delete(m):saved.add(m);try{localStorage.setItem('ew-saved-v1',JSON.stringify([...saved]))}catch{};render()});root.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{selected=null;filter=b.dataset.filter;render()});root.querySelectorAll('[data-evidence]').forEach(b=>b.onclick=()=>{let id=b.dataset.evidence;opened.has(id)?opened.delete(id):opened.add(id);render()});if(root.querySelector('#featured'))root.querySelector('#featured').onclick=()=>{selected=newest?memberOf(newest.id):'yier';filter='全部';render();root.querySelector('#timeline-title').scrollIntoView({behavior:'smooth',block:'nearest'})};if(root.querySelector('#favorites'))root.querySelector('#favorites').onclick=()=>{filter='我的关注';selected=null;render();root.querySelector('#timeline-title').scrollIntoView({behavior:'smooth',block:'nearest'})};if(root.querySelector('#reset'))root.querySelector('#reset').onclick=()=>{selected=null;filter='全部';render()};root.querySelector('#about').onclick=()=>{about=!about;render()};root.querySelector('#privacy').onclick=()=>{privacyOpen=!privacyOpen;render()};root.querySelector('#clear-local').onclick=()=>{if(!confirm('清除本站关注、主题及未确认许愿记录？已确认的累计数不会撤销。'))return;stopWishHold();clearTimeout(idleTimer);clearTimeout(sendTimer);clearTimeout(remoteTimer);generation++;unsent=0;inFlight=null;cycleClicks=0;wishBusy=false;paused=false;retries=0;retryAt=0;buffered=null;retractAt=celebrateUntil=0;for(const store of [localStorage,sessionStorage])try{for(let i=store.length-1;i>=0;i--){const k=store.key(i);if(/^ew-(saved|theme|wish)(-|$)/.test(k))store.removeItem(k)}}catch{}saved.clear();themeMode='auto';dark=systemTheme.matches;render();batchSince=0;lastSend=-Infinity;lastApplied=-Infinity;remotePending=null;lastAuthority=null;wakeLive();scheduleSend()}}
 systemTheme.addEventListener("change",e=>{if(themeMode==="auto"){dark=e.matches;root.classList.toggle("dark",dark)}});render();
