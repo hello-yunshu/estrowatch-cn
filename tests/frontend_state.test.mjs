@@ -350,6 +350,9 @@ test('persistAuthority merges a newer cross-tab cache before writing', async () 
   assert.equal(JSON.parse(h.storedAuthority()).count, 13000);
   assert.equal(h.api.lastAuthority, 13000);
   const oldObserved = Date.now() - 3600000;
+  h.storage.setItem('ew-wish-authority-v1', JSON.stringify({ version: 1, count: 13000, observedAt: oldObserved }));
+  await h.api.persistAuthority(13000, true);
+  assert.equal(JSON.parse(h.storedAuthority()).observedAt, oldObserved, 'same-count write must preserve observation time');
   h.storage.setItem('ew-wish-authority-v1', JSON.stringify({ version: 1, count: 13001, observedAt: oldObserved }));
   h.api.persistAuthority(12950, true);
   assert.equal(JSON.parse(h.storedAuthority()).count, 13001);

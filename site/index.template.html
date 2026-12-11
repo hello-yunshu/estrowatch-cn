@@ -400,7 +400,7 @@ function persistAuthority(n,force=false,allowCorrection=false){
   if(!allowCorrection&&lastAuthority!==null&&n<lastAuthority)return false;
   const previous=lastAuthority;
   lastAuthority=allowCorrection?n:Math.max(lastAuthority??0,n);
-  const observed=storedHigher?stored.observedAt:now;
+  const observed=stored?.count===lastAuthority?stored.observedAt:now;
   if(!force&&stored?.count===lastAuthority&&previous===lastAuthority&&authorityObservedAt&&now-authorityObservedAt<60000){authorityObservedAt=stored.observedAt;return false;}
   authorityObservedAt=observed;
   try{localStorage.setItem(authorityKey,JSON.stringify({version:1,count:lastAuthority,observedAt:observed}));return true;}catch{return false;}
@@ -502,7 +502,7 @@ async function verifyAuthorityConflict(){
  try{
   const r=await fetch(apiUrl,{method:'GET',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:AbortSignal.timeout(8000)});
   if(!r.ok)return;const result=await r.json();if(epoch!==generation||!validCount(result.count))return;
-  if(sessionAuthority!==null&&result.count<sessionAuthority)return;
+  if(result.count<Math.max(sessionAuthority??0,buffered??0))return;
   // This explicit no-store read is the trusted authority for correcting a
   // possibly corrupt high seed. It is only requested after a lower conflict.
   lastAuthority=result.count;sessionAuthority=result.count;shareAuthority(result.count,true,true);acceptSnapshot(result.count,true);
