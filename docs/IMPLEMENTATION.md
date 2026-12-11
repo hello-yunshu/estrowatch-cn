@@ -57,9 +57,9 @@
 
 ## 验证方式
 
-- `python -m unittest discover -s tests`：47 项（窗口过滤、泛词拒绝、日期解析、构建门禁、自检页 CSP，以及快照校验、
+- `python -m unittest discover -s tests`：53 项（窗口过滤、泛词拒绝、日期解析、构建门禁、自检页 CSP，以及快照校验、
   发布决策、旧值保留、回退拒绝、首次 404、代码落后与普通/专业视图注入）。
-- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 31 项。
+- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 38 项。
   前端用例直接执行模板中的真实内联脚本，覆盖 Pages 首屏种子、缓存优先/损坏/存储异常、恢复与新发起批次、
   ACK/暂存值竞态、终止失败、缓存清理、长按节奏、稳定边界、多指/取消、AT 去重、8/25 ms 与补偿清理、
   WS 有限预算、HTTP 独立世代、隐藏/休眠预算、POST/HTTP 权威值广播、锁旧回调与挂载失败回退；不访问网络。
