@@ -445,6 +445,17 @@ test('POST ACK from a follower tab is shared with same-origin tabs without becom
   assert.ok(h.api.BC.sent.some((m) => m.type === 'count' && m.count === 1000), JSON.stringify(h.api.BC.sent));
 });
 
+test('healthy WS leader activity never starts HTTP degradation', async () => {
+  const h = await harness();
+  h.api.wake();
+  h.api.liveLeader = true;
+  h.api.connectLive();
+  await flushMicrotasks();
+  h.api.wantConnection();
+  assert.equal(h.api.degraded, false);
+  assert.equal(h.fetchCalls.filter((c) => String(c.url).includes('count.json')).length, 0);
+});
+
 test('valid HTTP snapshot is shared once, without echo or haptics', async () => {
   const h = await harness();
   h.api.wake();

@@ -693,7 +693,7 @@ function wantConnection(){
   if(!wantLive())return;
   if(!BC||!navigator.locks){liveLeader=true;if(wsUrl)connectLive();else startDegrade();return;}
   // 冷却期间 leader 锁仍在；真实活动唤醒时直接复用 leader 身份，不能被 lockCtl 挡住。
-  if(liveLeader){if(wsUrl){if(!liveWs&&!liveTimer)connectLive();}startDegrade();return;}
+  if(liveLeader){if(wsUrl){if(!liveWs&&!liveTimer)connectLive();if(degraded)startDegrade();}else startDegrade();return;}
   if(lockCtl)return;
   const ctl=new AbortController();lockCtl=ctl;
   try{BC.postMessage({type:'hello'});}catch{}

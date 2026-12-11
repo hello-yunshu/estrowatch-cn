@@ -54,10 +54,10 @@
 
 - `python -m unittest discover -s tests`：30 项（窗口过滤、泛词拒绝、拒绝理由上限、日期解析、构建门禁，
   以及自检页的离线 CSP、外链拒绝、网络调用拒绝 5 项）。
-- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 18 项。
+- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 19 项。
   前端用例直接执行模板中的真实内联脚本，覆盖长按节奏、稳定边界、多指/取消、AT 去重、8/25 ms 与补偿清理、
   WS 有限预算、HTTP 独立世代、隐藏/休眠预算、POST/HTTP 权威值广播、锁旧回调与挂载失败回退；不访问网络。
-  旧模板 `d9086a1` 反向复跑时 14/18 失败，当前模板 18/18 通过。
+  旧模板 `d9086a1` 反向复跑时 14/18 失败，当前模板 19/19 通过。
 - 真实运行时（`wrangler dev --local`，workerd + D1 + Durable Object）：入口类导出、`stub.publish()` RPC、
   101 首帧、多客户端同一次广播、尾批 Alarm、断线重连、客户端上行关闭，共 7 项；另有实时链路 13 项、
   限额 3 项、预算 2 项、只读写入 3 项。
