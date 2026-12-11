@@ -39,7 +39,7 @@
 ## 验证方式
 
 - `python -m unittest discover -s tests`：25 项（窗口过滤、泛词拒绝、拒绝理由上限、日期解析、构建门禁等）。
-- `node --test counter/test_worker.mjs`：33 项（Worker 写入/幂等/窗口/预算/限流/CORS/体积，加上广播核心的
+- `node --test counter/test_worker.mjs`：34 项（Worker 写入/幂等/窗口/预算/限流/CORS/体积，加上广播核心的
   首帧回源、旧值不覆盖新值、align 并发不回退、align 发现新值补播、节流与尾批 Alarm、关闭实时、休眠唤醒、
   旧 `meta` 表补列）。
 - 真实运行时（`wrangler dev --local`，workerd + D1 + Durable Object）：入口类导出、`stub.publish()` RPC、

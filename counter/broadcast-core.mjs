@@ -110,7 +110,7 @@ export class WishBroadcastCore {
     const now = this.now();
     const s = this.meta();
     if (s.known === null) return { ok: true, skipped: 'no-value' };
-    if (s.known === s.emitted) return { ok: true, skipped: 'same', count: s.known };
+    // 开关检查必须在「同值跳过」之前：关闭实时时即使计数没变，也要断残留连接、清掉待发 Alarm。
     if (!this.enabled()) {
       this.closeAll('live disabled');
       await this.clearAlarm();
@@ -119,6 +119,7 @@ export class WishBroadcastCore {
       this.ctx.storage.sql.exec('UPDATE meta SET sync_at = 0 WHERE id = 1');
       return { ok: true, skipped: 'disabled', count: s.known };
     }
+    if (s.known === s.emitted) return { ok: true, skipped: 'same', count: s.known };
     if (now >= s.nextAt) {
       this.emit(now);
       return { ok: true, sent: true, count: this.meta().emitted };

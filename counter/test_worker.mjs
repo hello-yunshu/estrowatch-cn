@@ -450,6 +450,20 @@ test('LIVE_ENABLED=false 关闭已连连接、清掉待发 Alarm、不再广播'
   assert.equal(r.retry,60);
 });
 
+test('LIVE_ENABLED=false 且计数没变：cron 的一次 publish 也要断连接、清 Alarm',async()=>{
+  const {ctx,obj}=core(100);
+  const ws=fakeSocket();ctx.sockets.push(ws);
+  await obj.publish(100);
+  assert.equal(ws.sent.length,1);
+  obj.env.LIVE_ENABLED='false';
+  // 计数没有变化：不能因为「同值跳过」就把残留连接留在那里。
+  const r=await obj.publish(100);
+  assert.equal(r.skipped,'disabled');
+  assert.equal(ws.closed?.code,1008,'even an unchanged count must still close sockets when live is off');
+  assert.equal(ctx.alarm,null);
+  assert.equal(obj.meta().syncAt,0,'must force a re-align on the next enable');
+});
+
 test('重新开启实时后首个连接必须先对齐 D1，不拿关闭前的旧值当首帧',async()=>{
   const {db,ctx,obj}=core(100);
   const ws=fakeSocket();ctx.sockets.push(ws);
