@@ -10,7 +10,7 @@
 | RSS | https://hello-yunshu.github.io/estrowatch-cn/rss.xml |
 | Pages | Source: GitHub Actions；已设置变量 `PAGES_ENABLED=true`、`SITE_URL` |
 | 监测 | `Watch sources` 每日北京时间 09:23 运行，自动提交候选与状态 |
-| 计数 | 未配置时只记本机；配置 `COUNTER_URL` 后变为全站计数 |
+| 计数 | 已部署 Worker + D1，变量 `COUNTER_URL` 已指向 `https://estrowatch-counter.louisowen.workers.dev/wishes` |
 
 站点根目录可直接下载 `status.json`、`products.csv`、`products.json`、`events.json`。
 
@@ -54,14 +54,21 @@ python engine/check_js.py
 2. 有新事实时只改 `data/products.json`（当前快照），并在 `data/events.json` 追加独立事件（`eventId` 唯一，旧事件不改写）。
 3. 在国内网络下跑一次 `python engine/watch.py`，可补上上海挂网公告。
 
-## 可选全站计数（Cloudflare Workers + D1，免费额度内）
+## 全站计数（已部署，Cloudflare Workers + D1，免费额度内）
 
-1. `cd counter && cp wrangler.example.toml wrangler.toml`，把 `ALLOWED_ORIGIN` 改为网站 origin（`https://hello-yunshu.github.io`，不含项目路径）。
-2. `npx wrangler login` 浏览器授权，`npx wrangler d1 create estrowatch-counter` 得到 `database_id` 填入 `wrangler.toml`。
-3. 建表：`npx wrangler d1 execute estrowatch-counter --local --file=schema.sql`，再执行一次 `--remote`。
-4. `npx wrangler deploy`，得到 `https://estrowatch-counter.<子域>.workers.dev`。
-5. 仓库 Variables 增加 `COUNTER_URL=https://<worker>/wishes`，重跑 Publish Pages。
-6. 验证：计数不再显示“—”，连点合并成批，刷新后仍对得上。
+- Worker：`estrowatch-counter` → `https://estrowatch-counter.louisowen.workers.dev/wishes`
+- D1：`estrowatch-counter`（id 见本地 `counter/wrangler.toml`，该文件不进仓库）
+- 允许来源：`https://hello-yunshu.github.io`（只到 origin，不含项目路径）
+
+日常操作（在 `counter/` 目录，wrangler 用 `npx wrangler@4`）：
+
+```sh
+npx wrangler@4 d1 execute estrowatch-counter --remote --command "SELECT count FROM total"      # 查总数
+npx wrangler@4 d1 execute estrowatch-counter --remote --command "DELETE FROM wishes; UPDATE total SET count=0"  # 清零
+npx wrangler@4 deploy                                                                          # 改完 worker.mjs 后重新部署
+```
+
+换了自定义域名或站点地址后，需同时改 `wrangler.toml` 的 `ALLOWED_ORIGIN` 与仓库变量 `COUNTER_URL`，再重跑 Publish Pages。
 
 限流无法彻底阻止机器人；未确认的点击在关闭标签页后可能丢失。`wrangler.toml` 已在 .gitignore，不要提交账户密钥。
 
