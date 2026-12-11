@@ -3,7 +3,7 @@
   <h1>EstroWatch CN</h1>
   <p><strong>中国雌激素动态追踪</strong></p>
   <p>关注新产品，记录每一步进展。</p>
-  <p><a href="https://hello-yunshu.github.io/estrowatch-cn/">访问网站</a> · <a href="docs/DEPLOYMENT.md">部署指南</a> · <a href="https://x.com/yunyunyshu">X</a></p>
+  <p><a href="https://hello-yunshu.github.io/estrowatch-cn/">访问网站</a> · <a href="https://hello-yunshu.github.io/estrowatch-cn/professional/">专业视图</a> · <a href="https://hello-yunshu.github.io/estrowatch-cn/rss.xml">RSS</a> · <a href="docs/DEPLOYMENT.md">部署指南</a></p>
 </div>
 
 ---
@@ -20,7 +20,7 @@ EstroWatch CN 是一个独立的公开信息追踪项目，关注雌激素产品
 
 公开来源 → 定时发现 → 去重与证据核验 → 更新网站
 
-以 GitHub Actions 定时检查公开资料，保留原始来源与历史记录。AI 为可选的候选分类工具，不决定审批状态或上市时间。网站支持明暗主题自动切换、关注列表与 RSS（配置后启用）。
+以 GitHub Actions 每日检查公开资料，保留原始来源与历史记录。国家药监局、药审中心、临床试验登记平台有访问验证，这部分由人工核验后写入。AI 为可选的候选分类工具，默认关闭，不决定审批状态或上市时间。网站支持明暗主题自动切换、关注列表与 RSS。
 
 ### 一起完善
 

@@ -1,30 +1,84 @@
 # 部署与维护
 
-## 首次导入
-将 ZIP 内所有文件（含 `.github`、`.gitignore`）放在仓库根目录。默认分支 main。先 push，检查 CI；首次导入不会自动发布 Pages，除非已经设置 PAGES_ENABLED=true。
+## 当前状态（已上线）
 
-1. Settings → Pages → Source: GitHub Actions。
-2. Settings → Secrets and variables → Actions → Variables，设置 `PAGES_ENABLED=true`；可选 `SITE_URL` 为实际 HTTPS 网站地址。
-3. Actions → Publish Pages → Run workflow（main）。之后 main 的 CI 或 Watch 成功完成可触发发布；发布重新检出 main 并验证，不使用 PR 产物。监测机器人提交不依赖普通 push 触发。
-4. Watch sources 每日北京时间约 09:23 或手动运行；需允许其 contents:write。分支保护拒绝写入时报告失败，不绕过保护。CI 与 Pages 构建均只读，只有部署 job 有 Pages 和身份令牌写权限。
+| 项 | 值 |
+| --- | --- |
+| 仓库 | https://github.com/hello-yunshu/estrowatch-cn （公开，默认分支 main） |
+| 网站 | https://hello-yunshu.github.io/estrowatch-cn/ |
+| 专业视图 | https://hello-yunshu.github.io/estrowatch-cn/professional/ |
+| RSS | https://hello-yunshu.github.io/estrowatch-cn/rss.xml |
+| Pages | Source: GitHub Actions；已设置变量 `PAGES_ENABLED=true`、`SITE_URL` |
+| 监测 | `Watch sources` 每日北京时间 09:23 运行，自动提交候选与状态 |
+| 计数 | 未配置时只记本机；配置 `COUNTER_URL` 后变为全站计数 |
+
+站点根目录可直接下载 `status.json`、`products.csv`、`products.json`、`events.json`。
+
+## 发布流程
+
+1. push 到 main → `CI` 运行测试与构建。
+2. 若 `PAGES_ENABLED=true`，`Publish Pages` 在 CI 或 Watch 成功后自动重新构建并部署（只读检出 main，不使用 PR 产物）。
+3. 需要立即发布：Actions → Publish Pages → Run workflow。
+
+`dist/` 是生成物，不提交；页面由 `site/index.template.html` + `data/*.json` 构建。
 
 ## 本地
+
 ```sh
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests
-python engine/build.py
+SITE_URL=https://hello-yunshu.github.io/estrowatch-cn/ python engine/build.py
 python engine/check_js.py
 ```
-需要 Python 3.12（CI）及 Node.js（JS 检查）。打开 dist/index.html；dist 不提交。设置 SITE_URL 后生成 RSS。依赖固定为本次环境版本，干净环境安装尚待验证。
+
+打开 `dist/index.html` 预览。CI 用 Python 3.12，本地 3.13 亦通过；JS 检查需要 Node.js。
 
 ## 信息监测
-`python engine/watch.py` 会联网。巨潮全文检索返回的候选（包括普通标题）、ClinicalTrials.gov 中国地点查询、三个已知页面变化均只进入候选；不自动发布。国内 NMPA/CDE/CTR 直接接入尚未完成。按来源保存日期窗口并逐段回填；单日超分页上限仍需人工补查，桌面 Agent 应主动补查。失败保留旧事实。候选审核见 REVIEW.md；公开仓库候选可见，不存私人资料。
 
-## AI
-默认 GitHub Actions 不传入任何 LLM 配置，因此零调用。本地显式配置 LLM_ENABLED=true、LLM_API_KEY、LLM_BASE_URL（HTTPS API 基址）、LLM_MODEL 可启用分类。每日2次、每周8次、每批4条、候选字符6500、输出700 tokens；请求前本地保存预算，不自动重试。跨机器及异常中断预算不是硬保证，启用前应在供应商设置金额硬限额。不要提交密钥。AI 不发布事实。
+`python engine/watch.py` 会联网，写入 `data/candidates.json`、`data/state.json`、`data/status.json`。候选一律不自动发布。
 
-## 尚未验收
-真实 GitHub Actions、Pages、外部接口、浏览器视觉均待验收。全站计数后端已实现但未部署；专业视图已生成独立 URL。详见 STATUS.md、AUDIT.md。
+| 来源 | 状态 | 说明 |
+| --- | --- | --- |
+| 巨潮资讯全文检索 | 可用（本机与 Actions 均验证） | 企业公告，含受理/获批/合作；可能返回窗口外历史公告，按原始 URL 去重 |
+| ClinicalTrials.gov | 可用 | 中国地点、雌二醇干预的国际登记 |
+| 上海阳光医药采购网通知公告 | 仅国内网络 | Actions（海外 IP）返回 403；本机运行可扫描挂网/采购资格公告 |
+| 国家药监局公告通告 | 受验证页拦截（412） | 需浏览器人工查看，脚本不绕过 |
+| 药审中心受理品种目录 | 受验证页拦截（202） | 同上 |
+| 药物临床试验登记与信息公示平台 | 受验证页拦截（202） | 国内 CTR 直连暂不可用，先用第三方镜像页 |
 
-## 可选全站计数
-在 counter/ 中复制 wrangler.example.toml 为 wrangler.toml，使用已授权的 Cloudflare 账号创建 D1 数据库并填入真实 ID，核实当前免费额度和限流配置。使用 Wrangler 执行 schema.sql（先本地再远端），部署 worker.mjs。将实际 HTTPS `/wishes` 地址填入 GitHub Actions 变量 COUNTER_URL。ALLOWED_ORIGIN 为网站 origin（不含项目路径）。未配置时保持本机计数。限流不能彻底阻止机器人；未确认批次在同一标签页刷新后可恢复；关闭标签页仍可能丢失。不要提交账户密钥。AI 仅允许单机显式 LLM_ENABLED=true，Actions 禁用。
+拦截来自站点反爬策略，脚本只记录 `blocked` 并写入 `status.json`，不尝试绕过。日期窗口按来源保存游标逐段回填，部分成功会缩小窗口；单日超出分页上限仍需人工补查。失败保留旧事实。
+
+## 人工补查（每月一次即可）
+
+1. 浏览器打开国家药监局“公告通告”、药审中心“受理品种目录”、药物临床试验登记与信息公示平台，检索 `雌二醇`、`雌激素`、`Evorel`、`Lenzetto`。
+2. 有新事实时只改 `data/products.json`（当前快照），并在 `data/events.json` 追加独立事件（`eventId` 唯一，旧事件不改写）。
+3. 在国内网络下跑一次 `python engine/watch.py`，可补上上海挂网公告。
+
+## 可选全站计数（Cloudflare Workers + D1，免费额度内）
+
+1. `cd counter && cp wrangler.example.toml wrangler.toml`，把 `ALLOWED_ORIGIN` 改为网站 origin（`https://hello-yunshu.github.io`，不含项目路径）。
+2. `npx wrangler login` 浏览器授权，`npx wrangler d1 create estrowatch-counter` 得到 `database_id` 填入 `wrangler.toml`。
+3. 建表：`npx wrangler d1 execute estrowatch-counter --local --file=schema.sql`，再执行一次 `--remote`。
+4. `npx wrangler deploy`，得到 `https://estrowatch-counter.<子域>.workers.dev`。
+5. 仓库 Variables 增加 `COUNTER_URL=https://<worker>/wishes`，重跑 Publish Pages。
+6. 验证：计数不再显示“—”，连点合并成批，刷新后仍对得上。
+
+限流无法彻底阻止机器人；未确认的点击在关闭标签页后可能丢失。`wrangler.toml` 已在 .gitignore，不要提交账户密钥。
+
+## AI（默认关闭）
+
+Actions 不传任何 LLM 配置，因此零调用。本机需要时：
+
+```sh
+export LLM_ENABLED=true LLM_API_KEY=... LLM_BASE_URL=https://api.deepseek.com/v1 LLM_MODEL=deepseek-chat
+```
+
+预算为每日 2 次、每周 8 次、每批 4 条、输出 700 tokens，请求前先记账，失败不自动重试。建议在供应商侧设置金额硬限额。AI 只做候选分类，不发布事实。
+
+## 让 Agent 更新项目
+
+对 WorkBuddy / Codex 说：
+
+> 更新 EstroWatch：先 fetch 并检查工作树，按 AGENTS.md 的默认维护协议核验最新公开资料，只改 data/，跑测试与构建，报告新增事实与证据链接，不要部署。
+
+确认无误后再让它“推送并发布”——push 到 main 即会触发 Pages。
