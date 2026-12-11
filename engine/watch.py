@@ -27,6 +27,23 @@ def add_candidate(candidates, item):
     if key not in candidates: candidates[key]={**item,'state':'pending'}
     return key
 
+MAX_REJECTED=400
+def reject(candidates, item, reason):
+    """Keep a bounded, reason-tagged trail so reviewers can see what was filtered and why."""
+    key='rej-'+digest(item.get('source','')+'|'+item.get('identity','')+'|'+item.get('title','')+'|'+reason)[:24]
+    if key in candidates: return key
+    candidates[key]={**item,'state':'rejected','reason':reason,'rejected_at':str(dt.date.today())}
+    rows=[(k,v) for k,v in candidates.items() if v.get('state')=='rejected']
+    if len(rows)>MAX_REJECTED:
+        for k,_ in sorted(rows,key=lambda kv:kv[1].get('rejected_at',''))[:len(rows)-MAX_REJECTED]: candidates.pop(k,None)
+    return key
+
+def ambiguous_only(text, keyword, ambiguous):
+    """A bare brand/word match (e.g. 伊尔) is not evidence; it needs a pharmaceutical context word."""
+    need=(ambiguous or {}).get(keyword)
+    if not need: return False
+    return not any(re.search(re.escape(w),text,re.I) for w in need)
+
 # Pages that answer with a challenge instead of content. Detected explicitly, never bypassed.
 CHALLENGE=re.compile(r'访问验证|安全验证|人机验证|滑动验证|Access Denied|Just a moment|Request Rejected|请开启\s*JavaScript',re.I)
 BLOCK_CODES={202,401,403,412,429,451,503}
@@ -74,14 +91,19 @@ def listing_scan(source,config,today,candidates,known):
     if code!=200: return {'state':'error','http_status':code,'coverage':source.get('note','')}
     rows=parse_listing(data,source['url'])
     if not rows: return {'state':'error','error_type':'NoListItems','coverage':source.get('note','')}
+    rejected=0
     for row in rows:
         scanned+=1; newest=max(newest,row['date']) if newest else row['date']
-        if row['date']<since or row['url'].lower() in known: continue
+        if row['url'].lower() in known: continue
         kw=keyword_hit(row['title'],keywords)
         if not kw: continue
+        if row['date']<since:
+            reject(candidates,{'source':source['id'],'identity':row['url'],'title':row['title'],'date':str(row['date']),'url':row['url']},'公告日期早于检索窗口'); rejected+=1; continue
+        if ambiguous_only(row['title'],kw,config.get('ambiguous_keywords')):
+            reject(candidates,{'source':source['id'],'identity':row['url'],'title':row['title'],'date':str(row['date']),'url':row['url']},f'仅命中泛词“{kw}”，缺少药品语境'); rejected+=1; continue
         hits+=1
         add_candidate(candidates,{'source':source['id'],'identity':row['url'],'fingerprint':digest(row['title']),'title':row['title'],'product':source.get('product',''),'date':str(row['date']),'url':row['url'],'excerpt':f"{row['title']}（命中关键词：{kw}）"})
-    return {'state':'ok','candidates_seen':hits,'items_scanned':scanned,'latest_item':str(newest) if newest else None,'coverage':source.get('note','')}
+    return {'state':'ok','candidates_seen':hits,'items_scanned':scanned,'rejected':rejected,'latest_item':str(newest) if newest else None,'coverage':source.get('note','')}
 
 def official_probe(source):
     """Reachability probe for regulators that sit behind anti-bot challenges."""
@@ -89,13 +111,14 @@ def official_probe(source):
     except Exception as e: return {'state':'error','error_type':type(e).__name__,'coverage':source.get('note','')}
     text=norm(BeautifulSoup(data,'html.parser').get_text(' '))
     if code in BLOCK_CODES or CHALLENGE.search(text):
-        return {'state':'blocked','http_status':code,'coverage':source.get('note','')+'；自动请求被验证页拦截，未绕过'}
+        return {'state':'blocked','http_status':code,'needs_manual':True,'coverage':source.get('note','')+'；自动请求被验证页拦截，未绕过，需人工在浏览器核验'}
     if code!=200: return {'state':'error','http_status':code,'coverage':source.get('note','')}
-    return {'state':'reachable','http_status':code,'coverage':source.get('note','')+'；已可访问，但未配置检索解析'}
+    return {'state':'reachable','http_status':code,'needs_manual':True,'coverage':source.get('note','')+'；已可访问，但未配置检索解析，仍需人工抽查'}
 
 
 def cninfo(config,today,candidates,events,products):
-    seen=set(); count=0; truncated=False; last_status=None
+    seen=set(); count=0; truncated=False; last_status=None; dropped=0
+    since=today-dt.timedelta(days=config['lookback_days'])
     old={p['url'].lower() for p in products}; old.update(e['url'].lower() for e in events)
     for word in config['cninfo_keywords']:
         for page in range(1,config['max_pages_per_query']+1):
@@ -118,15 +141,21 @@ def cninfo(config,today,candidates,events,products):
                 title=clean(a.get('announcementTitle','')); ident=str(a.get('announcementId','')); path=str(a.get('adjunctUrl','')).lstrip('/')
                 if not ident or ident in seen or not re.fullmatch(r'finalpage/\d{4}-\d{2}-\d{2}/[\w.-]+\.pdf',path,re.I): continue
                 seen.add(ident); url='https://static.cninfo.com.cn/'+path
-                if url.lower() in old: continue
-                # Full-text search hits are candidates even when the title is generic.
                 company=clean(a.get('secName','')); date=path.split('/')[1]
+                if url.lower() in old: continue
+                try: published=dt.date.fromisoformat(date)
+                except ValueError:
+                    reject(candidates,{'source':'cninfo','identity':ident,'title':title,'company':company,'date':date,'url':url},'公告日期无法解析'); dropped+=1; continue
+                # The full-text API may return announcements outside seDate; drop them explicitly.
+                if published<since or published>today:
+                    reject(candidates,{'source':'cninfo','identity':ident,'title':title,'company':company,'date':date,'url':url},'公告日期不在检索窗口'); dropped+=1; continue
+                # Full-text search hits are candidates even when the title is generic.
                 item={'source':'cninfo','identity':ident,'fingerprint':digest(title+'|'+url),'title':title,'company':company,'date':date,'url':url,'excerpt':title}
                 key=add_candidate(candidates,item); count+=1
                 # Discovery only: a human or explicitly tasked desktop agent must verify the original evidence.
             if len(rows)<30 or result.get('hasMore') is False: break
         else: truncated=True
-    return {'state':'partial' if truncated else 'ok','candidates_seen':count,'coverage':'巨潮全文检索返回的候选；接口可能返回早于窗口的历史公告，按原始 URL 去重；未核验正文'}
+    return {'state':'partial' if truncated else 'ok','candidates_seen':count,'out_of_window':dropped,'coverage':'巨潮全文检索返回的候选；已按公告日期剔除窗口外结果，按原始 URL 去重；未核验正文'}
 
 def watch_page(source,state,candidates):
     html=get(source['url'],limit=3_000_000); soup=BeautifulSoup(html,'html.parser')

@@ -1,5 +1,8 @@
 {
   "cninfo_keywords": ["雌二醇", "雌激素", "Evorel", "Lenzetto", "Climara", "伊尔"],
+  "ambiguous_keywords": {
+    "伊尔": ["雌二醇", "雌激素", "贴片", "凝胶", "喷雾", "片剂", "乳膏", "药品", "注册", "受理", "上市", "采购", "医保"]
+  },
   "lookback_days": 14,
   "max_pages_per_query": 3,
   "llm": {"daily_calls": 2, "weekly_calls": 8, "batch_size": 4, "max_input_chars_per_call": 6500, "max_output_tokens": 700},
