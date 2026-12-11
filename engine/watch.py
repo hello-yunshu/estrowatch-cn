@@ -1,6 +1,6 @@
 """Conservative discovery. AI is an optional triage helper, never a publisher."""
-import argparse, hashlib, json, os, re, datetime as dt, pathlib
-from urllib.parse import urlparse
+import argparse, hashlib, json, os, re, time, datetime as dt, pathlib
+from urllib.parse import urlparse, urljoin
 import requests
 from bs4 import BeautifulSoup
 ROOT=pathlib.Path(__file__).resolve().parents[1]; DATA=ROOT/'data'
@@ -27,14 +27,92 @@ def add_candidate(candidates, item):
     if key not in candidates: candidates[key]={**item,'state':'pending'}
     return key
 
+# Pages that answer with a challenge instead of content. Detected explicitly, never bypassed.
+CHALLENGE=re.compile(r'访问验证|安全验证|人机验证|滑动验证|Access Denied|Just a moment|Request Rejected|请开启\s*JavaScript',re.I)
+BLOCK_CODES={202,401,403,412,429,451,503}
+
+def fetch_status(url,limit=2_000_000):
+    """Fetch without raising on HTTP errors so blocked responses stay distinguishable."""
+    with SESSION.get(url,timeout=(10,35),stream=True) as r:
+        chunks=[]; n=0
+        for c in r.iter_content(65536):
+            n+=len(c)
+            if n>limit: raise ValueError('response too large')
+            chunks.append(c)
+        return r.status_code, b''.join(chunks)
+
+def parse_listing(html,base,limit=200):
+    """Titles plus adjacent dates from a regulator listing page. Order kept as published."""
+    soup=BeautifulSoup(html,'html.parser'); out=[]; seen=set()
+    for a in soup.find_all('a',href=True):
+        text=norm(a.get_text(' ')); href=a['href'].strip()
+        if len(text)<6 or href.startswith(('javascript:','mailto:','#')): continue
+        url=urljoin(base,href)
+        if urlparse(url).scheme not in ('http','https'): continue
+        m=re.search(r'(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})',text)
+        if not m: continue
+        try: date=dt.date(int(m.group(1)),int(m.group(2)),int(m.group(3)))
+        except ValueError: continue
+        title=norm(re.sub(r'^[·•\s]+','',re.sub(r'20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?','',text)))
+        if len(title)<6 or url in seen: continue
+        seen.add(url); out.append({'title':title,'url':url,'date':date})
+        if len(out)>=limit: break
+    return out
+
+def keyword_hit(text,keywords):
+    return next((k for k in keywords if re.search(re.escape(k),text,re.I)),None)
+
+def listing_scan(source,config,today,candidates,known):
+    """Scan an official listing for keyword hits. Candidates only; never changes product state."""
+    keywords=config['cninfo_keywords']+[k for k in source.get('keywords',[]) if k not in config['cninfo_keywords']]
+    since=today-dt.timedelta(days=config['lookback_days']); hits=0; scanned=0; newest=None
+    try: code,data=fetch_status(source['url'])
+    except Exception as e: return {'state':'error','error_type':type(e).__name__,'coverage':source.get('note','')}
+    text=norm(BeautifulSoup(data,'html.parser').get_text(' '))
+    if code in BLOCK_CODES or CHALLENGE.search(text):
+        return {'state':'blocked','http_status':code,'coverage':source.get('note','') + '；站点返回验证页，需浏览器人工查看'}
+    if code!=200: return {'state':'error','http_status':code,'coverage':source.get('note','')}
+    rows=parse_listing(data,source['url'])
+    if not rows: return {'state':'error','error_type':'NoListItems','coverage':source.get('note','')}
+    for row in rows:
+        scanned+=1; newest=max(newest,row['date']) if newest else row['date']
+        if row['date']<since or row['url'].lower() in known: continue
+        kw=keyword_hit(row['title'],keywords)
+        if not kw: continue
+        hits+=1
+        add_candidate(candidates,{'source':source['id'],'identity':row['url'],'fingerprint':digest(row['title']),'title':row['title'],'product':source.get('product',''),'date':str(row['date']),'url':row['url'],'excerpt':f"{row['title']}（命中关键词：{kw}）"})
+    return {'state':'ok','candidates_seen':hits,'items_scanned':scanned,'latest_item':str(newest) if newest else None,'coverage':source.get('note','')}
+
+def official_probe(source):
+    """Reachability probe for regulators that sit behind anti-bot challenges."""
+    try: code,data=fetch_status(source['url'],1_000_000)
+    except Exception as e: return {'state':'error','error_type':type(e).__name__,'coverage':source.get('note','')}
+    text=norm(BeautifulSoup(data,'html.parser').get_text(' '))
+    if code in BLOCK_CODES or CHALLENGE.search(text):
+        return {'state':'blocked','http_status':code,'coverage':source.get('note','')+'；自动请求被验证页拦截，未绕过'}
+    if code!=200: return {'state':'error','http_status':code,'coverage':source.get('note','')}
+    return {'state':'reachable','http_status':code,'coverage':source.get('note','')+'；已可访问，但未配置检索解析'}
+
+
 def cninfo(config,today,candidates,events,products):
-    seen=set(); count=0; truncated=False
+    seen=set(); count=0; truncated=False; last_status=None
     old={p['url'].lower() for p in products}; old.update(e['url'].lower() for e in events)
     for word in config['cninfo_keywords']:
         for page in range(1,config['max_pages_per_query']+1):
             payload={'searchkey':word,'pageNum':page,'pageSize':30,'sortName':'time','sortType':'desc','seDate':f'{today-dt.timedelta(days=config["lookback_days"])}~{today}'}
-            r=SESSION.post('https://www.cninfo.com.cn/new/fulltextSearch/full',data=payload,headers={'Referer':'https://www.cninfo.com.cn/new/fulltextSearch','X-Requested-With':'XMLHttpRequest'},timeout=(10,30)); r.raise_for_status(); result=r.json()
-            if not isinstance(result,dict) or not isinstance(result.get('announcements'),list): raise ValueError('unrecognized CNINFO response')
+            try:
+                r=SESSION.post('https://www.cninfo.com.cn/new/fulltextSearch/full',data=payload,headers={'Referer':'https://www.cninfo.com.cn/new/fulltextSearch','X-Requested-With':'XMLHttpRequest'},timeout=(10,30))
+            except Exception as e: return {'state':'error','error_type':type(e).__name__,'last_http_status':last_status,'coverage':'巨潮全文检索；请求未完成'}
+            last_status=r.status_code
+            if r.status_code!=200: return {'state':'error','http_status':r.status_code,'coverage':'巨潮全文检索；接口拒绝或限流，保留旧事实'}
+            try: result=r.json()
+            except ValueError: return {'state':'error','error_type':'InvalidJSON','http_status':r.status_code,'coverage':'巨潮全文检索；返回非 JSON'}
+            time.sleep(config.get('request_interval',1.2))
+            if not isinstance(result,dict): raise ValueError('unrecognized CNINFO response')
+            if result.get('announcements') is None and result.get('totalAnnouncement') in (0,None):
+                # An empty window is a valid answer, not a transport failure.
+                break
+            if not isinstance(result.get('announcements'),list): raise ValueError('unrecognized CNINFO response')
             rows=result['announcements']
             for a in rows:
                 title=clean(a.get('announcementTitle','')); ident=str(a.get('announcementId','')); path=str(a.get('adjunctUrl','')).lstrip('/')
@@ -48,7 +126,7 @@ def cninfo(config,today,candidates,events,products):
                 # Discovery only: a human or explicitly tasked desktop agent must verify the original evidence.
             if len(rows)<30 or result.get('hasMore') is False: break
         else: truncated=True
-    return {'state':'partial' if truncated else 'ok','candidates_seen':count,'coverage':'巨潮全文检索返回的候选；未核验正文，接口覆盖待验证'}
+    return {'state':'partial' if truncated else 'ok','candidates_seen':count,'coverage':'巨潮全文检索返回的候选；接口可能返回早于窗口的历史公告，按原始 URL 去重；未核验正文'}
 
 def watch_page(source,state,candidates):
     html=get(source['url'],limit=3_000_000); soup=BeautifulSoup(html,'html.parser')
@@ -132,17 +210,22 @@ def recover_windows(name, config, today, state, previous, run):
 
 def main():
     config=json.loads((ROOT/'engine/config.json').read_text()); today=dt.datetime.now(CN).date(); products=load('products'); events=load('events'); candidates=load('candidates'); state=load('state'); previous=load('status'); status={}
-    tasks=[('cninfo',lambda:recover_windows('cninfo',config,today,state,previous,lambda c,d:cninfo(c,d,candidates,events,products))),('ctgov',lambda:recover_windows('ctgov',config,today,state,previous,lambda c,d:ctgov(c,d,candidates)))]+[(p['id'],lambda p=p:watch_page(p,state,candidates)) for p in config['watch_pages']]
+    known={row['url'].lower() for row in products+events}
+    tasks=[('cninfo',lambda:recover_windows('cninfo',config,today,state,previous,lambda c,d:cninfo(c,d,candidates,events,products))),('ctgov',lambda:recover_windows('ctgov',config,today,state,previous,lambda c,d:ctgov(c,d,candidates)))]+[(s['id'],lambda s=s: listing_scan(s,config,today,candidates,known)) for s in config.get('listing_sources',[])]+[(p['id'],lambda p=p: watch_page(p,state,candidates)) for p in config['watch_pages']]
     for name,fn in tasks:
         try: status[name]=fn()
         except Exception as e: status[name]={'state':'error','error_type':type(e).__name__}
         save('candidates',candidates); save('state',state)
-    status['nmpa-direct']={'state':'not_integrated'}; status['cde-direct']={'state':'not_integrated'}; status['ctr-direct']={'state':'not_integrated'}
+    for source in config.get('official_probes',[]):
+        status[source['id']]=official_probe(source)
     for name,row in status.items():
-        row['last_success']=str(today) if row['state']=='ok' else previous.get('sources',{}).get(name,{}).get('last_success')
+        row['last_success']=str(today) if row['state'] in ('ok','reachable') else previous.get('sources',{}).get(name,{}).get('last_success')
     save('state',state); save('candidates',candidates)
     ai=llm_triage(config,state,candidates,today); save('state',state); save('candidates',candidates)
-    last=max(e['date'] for e in products+events); save('status',{'lastRun':dt.datetime.now(CN).isoformat(timespec='minutes'),'lastPublished':last,'summary':f"{sum(x['state']=='ok' for x in status.values())}/{len(status)} 来源检查成功（含未接入）",'sources':status,'llm':ai,'rss':bool(os.getenv('SITE_URL'))})
+    last=max(e['date'] for e in products+events)
+    ok=sum(x['state']=='ok' for x in status.values()); blocked=sum(x['state']=='blocked' for x in status.values())
+    summary=f"{ok}/{len(status)} 来源检查成功"+(f"，{blocked} 个官方来源受验证页限制" if blocked else '')
+    save('status',{'lastRun':dt.datetime.now(CN).isoformat(timespec='minutes'),'lastPublished':last,'summary':summary,'sources':status,'llm':ai,'rss':bool(os.getenv('SITE_URL'))})
 if __name__=='__main__':
     lock=DATA/'.watch.lock'
     try: fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)

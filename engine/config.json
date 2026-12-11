@@ -3,6 +3,19 @@
   "lookback_days": 14,
   "max_pages_per_query": 3,
   "llm": {"daily_calls": 2, "weekly_calls": 8, "batch_size": 4, "max_input_chars_per_call": 6500, "max_output_tokens": 700},
+  "listing_sources": [
+    {
+      "id": "smpaa",
+      "url": "https://www.smpaa.cn/xxgk/gggs/index.shtml",
+      "keywords": ["雌二醇", "雌激素"],
+      "note": "上海阳光医药采购网通知公告（挂网、采购资格、价格）；地方平台，不代表全国"
+    }
+  ],
+  "official_probes": [
+    {"id": "nmpa-direct", "url": "https://www.nmpa.gov.cn/xxgk/ggtg/index.html", "note": "国家药监局公告通告"},
+    {"id": "cde-direct", "url": "https://www.cde.org.cn/main/xxgk/listpage/9f9c74c73e0f8f56a8bfbc646055026d", "note": "药审中心受理品种目录"},
+    {"id": "ctr-direct", "url": "https://www.chinadrugtrials.org.cn/clinicaltrials.searchlist.dhtml", "note": "药物临床试验登记与信息公示平台"}
+  ],
   "watch_pages": [
     {"id":"jincheng","url":"https://www.jctrzy.com/news_detail/78.html","product":"evorel"},
     {"id":"trial-spray-mirror","url":"https://www.pharnexcloud.com/data/lcsy_f34abf5b67f9f084178ae149367ed9ae.html","product":"spray"},
