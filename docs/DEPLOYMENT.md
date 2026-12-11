@@ -10,7 +10,8 @@
 | RSS | https://estrowatch.hey.run/rss.xml |
 | 计数写入 | `POST https://api.estrowatch.hey.run/wishes`（Cloudflare Worker `estrowatch-counter`） |
 | 实时读取 | `GET https://api.estrowatch.hey.run/live`（WebSocket，Durable Object + Hibernation） |
-| 兼容快照 | `GET https://count.estrowatch.hey.run/count.json`（15 秒边缘缓存，仅旧页面与降级读取） |
+| 兼容快照 | `GET https://count.estrowatch.hey.run/count.json`（15 秒边缘缓存，仅旧页面、Pages 快照任务与降级读取） |
+| Pages 静态快照 | `https://estrowatch.hey.run/wish-snapshot.json`（构建生成，仅用于下一轮发布判断与部署核验） |
 | 数据库 | Cloudflare D1 `estrowatch-counter`（id 见本地 `counter/wrangler.toml`，该文件不进仓库） |
 | Pages 变量 | `PAGES_ENABLED=true`、`SITE_URL=https://estrowatch.hey.run/`、`COUNTER_URL=…/wishes`、`COUNT_SNAPSHOT_URL=…/count.json`、`COUNT_WS_URL=wss://api.estrowatch.hey.run/live` |
 | 监测 | `Watch sources` 每日北京时间 09:23 运行，只提交 `data/` 下的候选与状态 |
@@ -21,10 +22,12 @@
 
 1. push 到 main → `CI` 运行测试、构建与 JS 语法检查。
 2. 若 `PAGES_ENABLED=true`，`Publish Pages` 在 CI 或 Watch 成功后自动重建并部署（只读检出 main，不使用 PR 产物）。
-3. 需要立即发布：Actions → Publish Pages → Run workflow。
-4. 改动了 `counter/` 下任一 `.mjs`（入口是 `index.mjs`）：在 `counter/` 目录执行 `npx wrangler@4 deploy`（与网站发布相互独立）。
+3. 需要立即发布：Actions → Publish Pages → Run workflow。正常 push、CI/Watch 与手动发布即使计数未变也会执行完整测试、构建和部署，并顺带刷新快照。
+4. 定时任务为 UTC 每小时第 17 分（GitHub 可能延迟，不保证整点或严格一小时新鲜）。仅 schedule 先读取已发布的同源 `wish-snapshot.json` 和一次 Worker `count.json`：计数相同且 `sourceSha` 与 main 一致时成功跳过，不安装依赖、不跑全量测试、不部署；计数增加、首次有效生成或站点代码落后时才继续。旧快照无法验证时停止发布，不能用空值覆盖；首次明确 404 且 Worker 也失败时，正常代码/资料发布仍可保持无计数种子，但定时任务会跳过。Worker 读取失败时保留旧快照。
+5. 所有发布共用 `estrowatch-pages` concurrency group，`cancel-in-progress: false` 串行排队；`decide` 输出本次 main SHA，build 检出同一 SHA，避免决策后新提交造成快照与代码错配。定时跳过不会取消正在排队的正常发布。
+6. 改动了 `counter/` 下任一 `.mjs`（入口是 `index.mjs`）：在 `counter/` 目录执行 `npx wrangler@4 deploy`（与网站发布相互独立）。
 
-`dist/` 是生成物，不提交；页面由 `site/index.template.html` + `data/*.json` 构建，`engine/finalize_html.py` 负责 CSP 哈希与 canonical/OG。
+`dist/` 是生成物，不提交；页面由 `site/index.template.html` + `data/*.json` 构建，`engine/finalize_html.py` 负责 CSP 哈希与 canonical/OG。`engine/wish_snapshot.py` 只在 Actions 中显式读取公开 GET；本地 `build.py` 默认离线，只有设置 `WISH_SNAPSHOT_FILE` 才注入快照，文件缺失按首次无快照处理。
 
 ## 本地
 
@@ -38,6 +41,9 @@ COUNT_SNAPSHOT_URL=https://count.estrowatch.hey.run/count.json \
 COUNT_WS_URL=wss://api.estrowatch.hey.run/live \
 python engine/build.py
 python engine/check_js.py
+
+# 可选：用已核验的快照文件构建（不会在 build.py 内隐式联网）
+WISH_SNAPSHOT_FILE=/path/to/wish-snapshot.json WISH_SOURCE_SHA=<commit> python engine/build.py
 ```
 
 打开 `dist/index.html` 预览。CI 用 Python 3.12，本地 3.13 亦通过；JS 检查需要 Node.js。
@@ -83,6 +89,7 @@ python engine/check_js.py
 - 写入：`POST /wishes`，body `{"id":"v2.<UTC小时>.<UUIDv4>","amount":1..100}`；同一 id 重复提交返回同一结果（幂等），同 id 不同 amount 返回 409，过期 id 返回 410。
 - 读取（正式页面）：`GET /live` 升级为 WebSocket，连接后立即收到 `{"type":"count","count":…,"updatedAt":…}`，之后每次 D1 提交成功都会广播同一结构（最多每秒一次，尾批由 DO Alarm 补发）。WS 只读，不接受任何上行消息。
 - 读取（兼容/降级）：`GET /count.json` 返回 `{"count":…,"updatedAt":…}`，15 秒边缘缓存，命中缓存只省 D1 读取——**Worker 请求与读取限流额度已经付出**，所以所有公开读取路径都先过 `RL_GET`；`GET /wishes` 仅作维护查询，`no-store`。
+- Pages 展示快照：`wish-snapshot.json` 为 `{"version":1,"count":…,"observedAt":"…Z","sourceSha":"…"}`。`observedAt` 是 Actions 本次成功读取的时间，不是最后许愿时间；`sourceSha` 用于判断已发布页面是否落后 main。构建同时把同一值注入普通页、专业页和 `status.json`，浏览器不额外请求这个 JSON。定时检查默认每天约 24 次 Worker GET（正常发布另计），即使命中边缘缓存也计入 Worker 请求；读取已发布 Pages JSON 不消耗该 Worker 额度。
 - 原子性：D1 单语句 `INSERT … SELECT … WHERE 未存在 AND 当日预算足够 ON CONFLICT DO NOTHING`，触发器累加总数与当日账本，重复请求不重复累计。
 - 防滥用：每 IP 每分钟 10 次写入（`RL_POST`）、30 次读取（`RL_GET`）、20 次建连（`RL_CONNECT`）；每日上限 `DAILY_WISHES=100000`、`DAILY_BATCHES=5000`，超额返回 429 与 `Retry-After`。限流按 IP 分桶、区域性近似，不能当作全站原子硬预算。
 - 实时软上限：`MAX_LIVE=1000`，超出后新连接返回 503 + `Retry-After`，前端自动降级；`LIVE_ENABLED=false` 可单独关闭实时读取，不影响 D1 写入。
@@ -136,7 +143,7 @@ npx wrangler@4 d1 execute estrowatch-counter --remote --command "DELETE FROM bat
 - Worker 不写 Cookie、不做指纹、不落盘 IP：IP 仅作为 60 秒限流键存在于 Cloudflare 内存中。
 - `[observability] enabled = false`，关闭 Workers Logs/请求日志采集。
 - 前端所有请求 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`，页面 `<meta name="referrer" content="no-referrer">`。
-- 本地只写 `ew-*` 前缀键（主题、关注、未确认队列），页脚提供「清除本地记录」。
+- 本地只写 `ew-*` 前缀键（主题、关注、未确认队列、`ew-wish-authority-v1` 最近已知公开计数），页脚提供「清除本地记录」。清除后当前页面在重新打开前不再写回权威缓存；Pages 内置公开快照仍可作为最近已知值显示，它不是个人记录。
 - 实时广播只发公开汇总值 `{type,count,updatedAt}`，不含批次 ID、IP、访客标识；DO 不记录消息正文，客户端也不发送任何上行消息。
 - WebSocket 与 HTTP 一样不做身份识别：Origin 校验只防跨站页面，不是身份认证；限流按 IP 近似，不能宣称彻底阻断恶意访问。
 

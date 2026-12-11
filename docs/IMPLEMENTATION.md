@@ -6,7 +6,8 @@
 | --- | --- |
 | `site/index.template.html` | 定稿页面模板（单文件 HTML，含数据占位符与全部前端逻辑） |
 | `site/haptic-test.html` | 独立触觉自检页源文件（不联网、不引用计数服务，构建为 `dist/haptic.html`） |
-| `engine/build.py` | 注入 `data/*.json`、写入 canonical/OG、生成专业视图与 RSS/CSV，复制自托管依赖 |
+| `engine/build.py` | 注入 `data/*.json` 与可选 Pages 计数快照、写入 canonical/OG、生成专业视图与 RSS/CSV，复制自托管依赖 |
+| `engine/wish_snapshot.py` | 校验并原子写入计数快照，比较已发布值与 Worker GET，输出 schedule 发布决策；无 D1 凭据或写入接口 |
 | `engine/finalize_html.py` | 发布门禁：拒绝预览态、按实际内联脚本计算 CSP sha256、注入 canonical/OG；另为自检页生成离线 CSP 并拒绝任何网络调用痕迹 |
 | `engine/watch.py` | 公开来源发现，只写候选与状态，不发布事实 |
 | `counter/index.mjs` | Worker 入口：导出默认 `fetch` 处理器与 Durable Object 类（拆开是为了让核心逻辑能在 Node 下单测） |
@@ -26,7 +27,9 @@
 
 ## 前端状态机
 
-- `confirmed`（服务端确认值）+ `unsent`（本地未提交）+ `inFlight`（在途批次）→ 展示值；`pendingCount()` 驱动虚线胶囊与无障碍提示。
+- 首屏顺序为 Pages 内置 `monitor.wishSnapshot` → 同源 `ew-wish-authority-v1` 中较大的有效权威值 → WS/HTTP/ACK。`displaySeed` 只是未实时确认的展示基线，不冒充 `confirmed`；缓存只存服务端 count 与观测时间，不存未确认增量。页面不额外请求 `wish-snapshot.json`。
+- `confirmed ?? displaySeed`（权威/种子基线）+ `unsent`（本地未提交）+ 新发起 `inFlight` 的乐观量 → 展示值；**刷新恢复的 `inFlight` 不叠加**，因为静态快照或缓存可能已经包含该批次。保留原 ID 重放与远端值门闩，ACK 成功、明确拒绝或过期后再收敛；`pendingCount()` 驱动虚线胶囊、标题与无障碍待确认提示。
+- NumberFlow 使用 `defer`，主内联脚本不等待它；首屏先用 `compactWish()` 文本，组件就绪后无动画接管。首个真实值不从伪造的 0 滚动，远端可见变化仍使用 450/400/280 ms 原参数。存储损坏、未知版本、未来时间或禁用时回退到 Pages 种子；清除本地记录会删除权威缓存并抑制本次页面立即回写。
 - 手动优先：自动滚动进行中点击先用 `settleNumber()` 结算到最新值，再 +1；连续点击/长按、最后一次点击后 800 ms、满圈彩蛋期间只缓存快照，保护结束后一次合并渲染。
 - 数字用 NumberFlow 渲染（`value` + `numberSuffix` 表达「万/亿/万亿」），外部 190 ms 胶囊动画与 165 ms 按钮回弹在独立 transform 容器上，互不干扰；NumberFlow 不可用时退回模板内的自包含数字列滚动。
 - 时钟基准统一为 `Date.now()`：批次的 `batchSince` 与可重试期限都用墙钟；`performance.now()`
@@ -52,12 +55,16 @@
 
 ## 验证方式
 
-- `python -m unittest discover -s tests`：30 项（窗口过滤、泛词拒绝、拒绝理由上限、日期解析、构建门禁，
-  以及自检页的离线 CSP、外链拒绝、网络调用拒绝 5 项）。
-- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 19 项。
-  前端用例直接执行模板中的真实内联脚本，覆盖长按节奏、稳定边界、多指/取消、AT 去重、8/25 ms 与补偿清理、
+- `python -m unittest discover -s tests`：47 项（窗口过滤、泛词拒绝、日期解析、构建门禁、自检页 CSP，以及快照校验、
+  发布决策、旧值保留、回退拒绝、首次 404、代码落后与普通/专业视图注入）。
+- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 30 项。
+  前端用例直接执行模板中的真实内联脚本，覆盖 Pages 首屏种子、缓存优先/损坏/存储异常、恢复与新发起批次、
+  ACK/暂存值竞态、终止失败、缓存清理、长按节奏、稳定边界、多指/取消、AT 去重、8/25 ms 与补偿清理、
   WS 有限预算、HTTP 独立世代、隐藏/休眠预算、POST/HTTP 权威值广播、锁旧回调与挂载失败回退；不访问网络。
-  旧模板 `d9086a1` 反向复跑时 14/18 失败，当前模板 19/19 通过。
+- 真实 Chromium 使用隔离 mock 验证首屏、WS 校准、刷新恢复、离线/重载/后退、HTTP 降级、本地缓存清理与
+  390/1024 明暗布局。延迟 NumberFlow 3 秒并阻断 WS 的同条件本地对照中，旧版 5 次在 1.8 秒内均无可见计数，
+  新版 5 次约 16–19 ms 显示种子；该数字只是本机自动化结果，不是生产性能承诺。真实后退未命中 BFCache，
+  另以模拟 `pageshow.persisted` 验证恢复处理，不宣称已覆盖 Safari 实体 BFCache。
 - 真实运行时（`wrangler dev --local`，workerd + D1 + Durable Object）：入口类导出、`stub.publish()` RPC、
   101 首帧、多客户端同一次广播、尾批 Alarm、断线重连、客户端上行关闭，共 7 项；另有实时链路 13 项、
   限额 3 项、预算 2 项、只读写入 3 项。

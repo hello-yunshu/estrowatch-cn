@@ -27,6 +27,22 @@ def validate(products,events,status):
             else:
                 if ident in ids: raise ValueError('Duplicate product ID: '+ident)
                 ids.add(ident)
+def load_wish_snapshot():
+    """Optional explicit snapshot input; ordinary local builds stay offline."""
+    path=os.getenv('WISH_SNAPSHOT_FILE','')
+    if not path: return None
+    try: from wish_snapshot import read_snapshot
+    except ImportError: from engine.wish_snapshot import read_snapshot
+    try:
+        snapshot=read_snapshot(path)
+    except FileNotFoundError:
+        # A first deployment with neither an old static snapshot nor a valid
+        # Worker read may intentionally build with wishSnapshot=null.
+        return None
+    source=os.getenv('WISH_SOURCE_SHA') or os.getenv('GITHUB_SHA','')
+    if source: snapshot={**snapshot,'sourceSha':source}
+    return snapshot
+
 def build():
     products,events,status=read('products'),read('events'),read('status')
     validate(products,events,status)
@@ -42,7 +58,8 @@ def build():
         u=urlsplit(ws)
         if u.scheme!='wss' or not u.hostname or u.username or u.password or u.fragment or u.query or u.path!='/live':
             raise ValueError('Invalid COUNT_WS_URL')
-    status={**status,'counterUrl':os.getenv('COUNTER_URL',''),'snapshotUrl':os.getenv('COUNT_SNAPSHOT_URL',''),'wsUrl':ws,'lastPublished':max(e['date'] for e in products+events),'rss':bool(os.getenv('SITE_URL'))}
+    wish_snapshot=load_wish_snapshot()
+    status={**status,'counterUrl':os.getenv('COUNTER_URL',''),'snapshotUrl':os.getenv('COUNT_SNAPSHOT_URL',''),'wsUrl':ws,'wishSnapshot':wish_snapshot,'lastPublished':max(e['date'] for e in products+events),'rss':bool(os.getenv('SITE_URL'))}
     template=(ROOT/'site/index.template.html').read_text();
     if template.count('/* DATA_START */')!=1 or template.count('/* DATA_END */')!=1: raise ValueError('Invalid template data markers')
     data='/* DATA_START */\nconst rawProducts = '+js(products)+';\nconst rawEvents = '+js(events)+';\nconst monitor = '+js(status)+';\n/* DATA_END */'
@@ -53,6 +70,10 @@ def build():
     # 独立触觉自检页：实体 iPhone 手工验证原生 switch 用，绝不联网（CSP default-src/connect-src 均为 none）。
     (out/'haptic.html').write_text(finalize_probe((ROOT/'site/haptic-test.html').read_text()))
     (out/'.nojekyll').touch(); (out/'status.json').write_text(json.dumps(status,ensure_ascii=False,indent=2))
+    if wish_snapshot is not None:
+        (out/'wish-snapshot.json').write_text(json.dumps(wish_snapshot,ensure_ascii=False,separators=(',',':'))+'\n')
+    else:
+        (out/'wish-snapshot.json').unlink(missing_ok=True)
     (out/'products.json').write_text(json.dumps(products,ensure_ascii=False,indent=2)); (out/'events.json').write_text(json.dumps(events,ensure_ascii=False,indent=2))
     for asset in ('favicon.ico','logo.svg'):
         if (ROOT/'assets'/asset).exists(): shutil.copyfile(ROOT/'assets'/asset,out/asset)

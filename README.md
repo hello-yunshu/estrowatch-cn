@@ -27,6 +27,7 @@ EstroWatch CN 是一个独立的公开信息追踪项目，关注雌激素产品
 - 静态站由 GitHub Pages 构建发布（自定义域 `estrowatch.hey.run`），页面全部预渲染，无前端框架运行时。
 - 全站许愿计数用 Cloudflare Worker + D1：单语句原子写入、批次幂等、每 IP 限流与每日预算。
 - 实时更新用一条 WebSocket（Durable Object + Hibernation）：D1 提交成功后广播最新汇总值，最多每秒一次；连接空闲时休眠，10 分钟无操作自动断开。
+- 首屏直接使用 Pages 内置的最近真实计数与同源本地权威缓存，不等待实时连接或动画脚本；实时值到达后再校准。Pages 每小时检查一次公开计数，仅在计数增加或站点代码落后时发布新快照，正常代码与资料更新不受影响。
 - 数字滚动使用自托管 [NumberFlow](https://github.com/barvian/number-flow) 固定版本（MIT，见 `assets/vendor/number-flow.LICENSE.md`），不引用任何第三方 CDN。
 - 页面无 Cookie、无统计脚本、无外部请求；`fetch` 一律 `credentials: omit` + `no-referrer`，Worker 不采集日志、不落盘 IP。实时连接只下发 `{type,count,updatedAt}`，不含任何访客标识（浏览器不允许给 WebSocket 加 `credentials`，所以这里只能说「握手不带 Cookie 以外的凭据」，本项目本身也不签发 Cookie）；CSP 只精确放行既有的 `api.` 与 `count.` 端点。
 - 10 分钟无操作后停止自动读取与动画；重新交互或回到前台即恢复。

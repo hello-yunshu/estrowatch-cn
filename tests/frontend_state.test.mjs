@@ -124,7 +124,20 @@ async function harness(options = {}) {
   const root = { className: '', innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
   // The production fetch uses AbortSignal.timeout for POST retries.
   AbortSignal.timeout = () => new AbortController().signal;
-  const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const memory = new Map(Object.entries(options.storage || {}));
+  const storage = options.storageThrows ? {
+    getItem() { throw new Error('storage blocked'); },
+    setItem() { throw new Error('storage blocked'); },
+    removeItem() { throw new Error('storage blocked'); },
+    key() { throw new Error('storage blocked'); },
+    get length() { throw new Error('storage blocked'); },
+  } : {
+    getItem: (k) => memory.has(k) ? memory.get(k) : null,
+    setItem: (k, v) => { memory.set(k, String(v)); },
+    removeItem: (k) => { memory.delete(k); },
+    key: (i) => [...memory.keys()][i] ?? null,
+    get length() { return memory.size; },
+  };
   const fetchCalls = [];
   const fetchImpl = options.fetch || (async (url, init) => {
     if (String(url).endsWith('/wishes')) {
@@ -137,13 +150,22 @@ async function harness(options = {}) {
   let source = inline;
   // Keep DATA declarations valid but point transport at non-production hosts.
   source = source.replace(/\/\* DATA_START \*\/[\s\S]*?\/\* DATA_END \*\//,
-    '/* DATA_START */\nconst rawProducts=[];const rawEvents=[];const monitor={counterUrl:"https://api.test/wishes",snapshotUrl:"https://count.test/count.json",wsUrl:"' + (options.noWs ? '' : 'wss://api.test/live') + '"};\n/* DATA_END */');
+    '/* DATA_START */\nconst rawProducts=[];const rawEvents=[];const monitor={counterUrl:"https://api.test/wishes",snapshotUrl:"https://count.test/count.json",wishSnapshot:' + JSON.stringify(options.pageSnapshot ? { version: 1, ...options.pageSnapshot } : null) + ',wsUrl:"' + (options.noWs ? '' : 'wss://api.test/live') + '"};\n/* DATA_END */');
   const bootstrapAt = source.indexOf('\nfunction render(){');
   if (bootstrapAt < 0) throw new Error('view boundary not found');
   source = source.slice(0, bootstrapAt) + '\n';
-  source += `\n;globalThis.__api={
+  source += `\n;const realApplySnapshot=applySnapshot;globalThis.__api={
     get unsent(){return unsent},set unsent(v){unsent=v},
     get confirmed(){return confirmed},set confirmed(v){confirmed=v},
+    get displaySeed(){return displaySeed},set displaySeed(v){displaySeed=v},
+    get currentWish(){return currentWish()},
+    get recoveredInFlight(){return recoveredInFlight},set recoveredInFlight(v){recoveredInFlight=v},
+    get authorityUnconfirmed(){return authorityUnconfirmed},
+    get hasDisplayValue(){return hasDisplayValue},
+    set authorityCacheSuppressed(v){authorityCacheSuppressed=v},
+    get storedAuthority(){return null},
+    acceptSnapshot,applySnapshot,updateWish,persistAuthority,readAuthorityCache,paintNumber,onNumberFlowReady,
+    restoreSnapshot:()=>{applySnapshot=realApplySnapshot},
     get inFlight(){return inFlight},set inFlight(v){inFlight=v},
     get wishBusy(){return wishBusy},set wishBusy(v){wishBusy=v},
     get paused(){return paused},set paused(v){paused=v},
@@ -209,6 +231,7 @@ async function harness(options = {}) {
   return {
     api, button, advance, timers, timerCalls, sockets, channels, fetchCalls, votes, document, window,
     now: () => now,
+    storedAuthority: () => storage.getItem('ew-wish-authority-v1'),
     emitDocument(type) { for (const fn of docListeners.get(type) || []) fn({}); },
     emitWindow(type) { for (const fn of winListeners.get(type) || []) fn({}); },
     pointer(type, id = 1, extra = {}) {
@@ -221,6 +244,142 @@ async function harness(options = {}) {
     click(detail = 1) { return button.onclick({ detail, target: button }); },
   };
 }
+
+const hourBucket = Math.floor(Date.now() / 3600000);
+const batch = { id: `v2.${hourBucket}.00000000-0000-4000-8000-000000000000`, amount: 3 };
+
+test('Pages seed is the first display baseline without WS or NumberFlow', async () => {
+  const h = await harness({ pageSnapshot: { version: 1, count: 12860, observedAt: new Date().toISOString() } });
+  assert.equal(h.api.currentWish, 12860);
+  assert.equal(h.api.confirmed, null);
+  assert.equal(h.api.authorityUnconfirmed, true);
+  assert.equal(h.sockets.length, 0, 'harness does not connect until wakeLive');
+});
+
+test('newer valid local authority wins; corrupt/future cache falls back to Pages', async () => {
+  const page = { version: 1, count: 12860, observedAt: new Date(Date.now() - 3600000).toISOString() };
+  const newer = { 'ew-wish-authority-v1': JSON.stringify({ version: 1, count: 12891, observedAt: Date.now() - 1000 }) };
+  const h = await harness({ pageSnapshot: page, storage: newer });
+  assert.equal(h.api.currentWish, 12891);
+  for (const bad of ['{bad', JSON.stringify({ version: 99, count: 99999, observedAt: Date.now() }), JSON.stringify({ version: 1, count: -1, observedAt: Date.now() }), JSON.stringify({ version: 1, count: 777, observedAt: Date.now() + 86400000 })]) {
+    const x = await harness({ pageSnapshot: page, storage: { 'ew-wish-authority-v1': bad } });
+    assert.equal(x.api.currentWish, 12860);
+  }
+});
+
+test('recovered inFlight is not added to a seed that may already include it', async () => {
+  const q = JSON.stringify({ unsent: 0, inFlight: batch, since: Date.now() });
+  const h = await harness({ pageSnapshot: { count: 12860, observedAt: new Date().toISOString() }, storage: { 'ew-wish-queue-v3': q } });
+  assert.equal(h.api.recoveredInFlight, true);
+  assert.equal(h.api.currentWish, 12860);
+  h.api.acceptSnapshot(12936);
+  assert.equal(h.api.confirmed, null, 'remote value waits for uncertain in-flight settlement');
+  await h.api.flushWish();
+  await flushMicrotasks();
+  assert.equal(h.api.confirmed, 1000);
+  assert.equal(h.api.currentWish, 1000, 'ACK replaces the uncertain baseline rather than adding 3');
+  assert.equal(h.api.recoveredInFlight, false);
+});
+
+test('newly started inFlight stays optimistic, then ACK settles once', async () => {
+  const h = await harness({ pageSnapshot: { count: 100, observedAt: new Date().toISOString() } });
+  h.api.unsent = 3;
+  await h.api.flushWish();
+  // flushWish moves all unsent into a new inFlight before awaiting ACK; the
+  // default mock resolves immediately, so inspect the settled result and POST.
+  assert.equal(h.api.currentWish, 1000);
+  assert.equal(h.fetchCalls.filter((c) => String(c.url).endsWith('/wishes')).length, 1);
+});
+
+test('authority cache contains only server counts and not pending increments', async () => {
+  const h = await harness({ pageSnapshot: { count: 100, observedAt: new Date().toISOString() } });
+  h.api.unsent = 5;
+  h.api.persistAuthority(120);
+  const cached = JSON.parse(h.storedAuthority());
+  assert.equal(cached.count, 120);
+  assert.equal(cached.unsent, undefined);
+  assert.equal(cached.inFlight, undefined);
+  h.api.persistAuthority(119);
+  assert.equal(JSON.parse(h.storedAuthority()).count, 120, 'stale values never regress cache');
+});
+
+test('clearing authority cache suppresses immediate rewrite in this page', async () => {
+  const h = await harness({ storage: { 'ew-wish-authority-v1': JSON.stringify({ version: 1, count: 120, observedAt: Date.now() }) } });
+  h.api.persistAuthority(130, true);
+  assert.ok(h.storedAuthority());
+  // The clear handler sets this guard in the full bootstrap.
+  h.api.authorityCacheSuppressed = true;
+  h.api.persistAuthority(131);
+  assert.equal(JSON.parse(h.storedAuthority()).count, 130);
+});
+
+test('unsupported Pages snapshot version is ignored', async () => {
+  const h = await harness({ pageSnapshot: { version: 99, count: 12860, observedAt: new Date().toISOString() } });
+  assert.equal(h.api.currentWish, null);
+  assert.equal(h.api.hasDisplayValue, false);
+});
+
+test('stale transport cannot lower a newer display seed or rewrite its cache', async () => {
+  const page = { count: 12860, observedAt: new Date().toISOString() };
+  const cache = { 'ew-wish-authority-v1': JSON.stringify({ version: 1, count: 12891, observedAt: Date.now() }) };
+  const h = await harness({ pageSnapshot: page, storage: cache });
+  h.api.restoreSnapshot();
+  h.api.acceptSnapshot(12860);
+  assert.equal(h.api.confirmed, null);
+  assert.equal(h.api.currentWish, 12891, 'remote below display seed is ignored until a valid higher authority arrives');
+  assert.equal(JSON.parse(h.storedAuthority()).count, 12891);
+  h.api.acceptSnapshot(12936);
+  assert.equal(h.api.confirmed, 12936);
+  h.api.persistAuthority(12936, true);
+  assert.equal(JSON.parse(h.storedAuthority()).count, 12936);
+});
+
+test('storage exceptions still allow Pages seed and authority updates', async () => {
+  const h = await harness({
+    storageThrows: true,
+    pageSnapshot: { count: 12860, observedAt: new Date().toISOString() },
+  });
+  assert.equal(h.api.currentWish, 12860);
+  assert.doesNotThrow(() => h.api.persistAuthority(12936, true));
+  assert.equal(h.api.lastAuthority, 12936);
+});
+
+test('terminal rejection removes only optimistic increment and keeps authoritative seed', async () => {
+  const h = await harness({
+    pageSnapshot: { count: 100, observedAt: new Date().toISOString() },
+    fetch: async () => ({ ok: false, status: 410, headers: { get: () => null } }),
+  });
+  h.api.restoreSnapshot();
+  h.api.unsent = 5;
+  assert.equal(h.api.currentWish, 105);
+  await h.api.flushWish();
+  await flushMicrotasks();
+  assert.equal(h.api.inFlight, null);
+  assert.equal(h.api.currentWish, 100);
+  assert.equal(h.api.confirmed, null);
+});
+
+test('buffered remote value cannot regress an ACK that settled first', async () => {
+  let resolvePost;
+  const h = await harness({
+    pageSnapshot: { count: 100, observedAt: new Date().toISOString() },
+    fetch: (url) => String(url).endsWith('/wishes')
+      ? new Promise((resolve) => { resolvePost = resolve; })
+      : Promise.resolve({ ok: true, json: async () => ({ count: 120 }) }),
+  });
+  h.api.restoreSnapshot();
+  h.api.unsent = 1;
+  const sending = h.api.flushWish();
+  await flushMicrotasks();
+  h.api.acceptSnapshot(110);
+  assert.equal(h.api.remotePending, null);
+  resolvePost({ ok: true, json: async () => ({ count: 130 }) });
+  await sending;
+  assert.equal(h.api.confirmed, 130);
+  h.api.acceptSnapshot(120);
+  assert.equal(h.api.confirmed, 130);
+  assert.equal(h.api.currentWish, 130);
+});
 
 test('long press counts at t=0/400/525 and release never adds another hit', async () => {
   const h = await harness();

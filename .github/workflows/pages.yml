@@ -1,5 +1,7 @@
 name: Publish Pages
 on:
+  schedule:
+    - cron: '17 * * * *'
   workflow_dispatch:
   workflow_run:
     workflows: [CI, Watch sources]
@@ -11,10 +13,14 @@ concurrency:
   group: estrowatch-pages
   cancel-in-progress: false
 jobs:
-  build:
-    if: vars.PAGES_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')) && github.ref == 'refs/heads/main'
+  decide:
+    if: vars.PAGES_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request'))
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 3
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      reason: ${{ steps.plan.outputs.reason }}
+      sha: ${{ steps.plan.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,15 +29,87 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - id: plan
+        env:
+          COUNT_SNAPSHOT_URL: ${{ vars.COUNT_SNAPSHOT_URL }}
+          SITE_URL: ${{ vars.SITE_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          CURRENT_SHA=$(git rev-parse HEAD)
+          echo "CURRENT_SHA=$CURRENT_SHA" >> "$GITHUB_ENV"
+          if [ -z "$COUNT_SNAPSHOT_URL" ]; then
+            echo "COUNT_SNAPSHOT_URL is required for Pages snapshot publication" >&2
+            exit 1
+          fi
+          if [ -z "$SITE_URL" ]; then
+            echo "SITE_URL is required to verify the published snapshot" >&2
+            exit 1
+          fi
+          site=${SITE_URL%/}
+          snapshot_host=$(python3 -c 'import os,urllib.parse; print(urllib.parse.urlsplit(os.environ["COUNT_SNAPSHOT_URL"]).hostname or "")')
+          published_host=$(python3 -c 'import os,urllib.parse; print(urllib.parse.urlsplit(os.environ["SITE_URL"]).hostname or "")')
+          set +e
+          python3 engine/wish_snapshot.py \
+            --snapshot-url "$COUNT_SNAPSHOT_URL" \
+            --snapshot-host "$snapshot_host" \
+            --published-url "$site/wish-snapshot.json" \
+            --published-host "$published_host" \
+            --snapshot-file /tmp/wish-snapshot.json \
+            --decision-file /tmp/wish-release.json \
+            --event "$EVENT_NAME" \
+            --current-sha "$CURRENT_SHA" \
+            --source-sha "$CURRENT_SHA"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "snapshot decision failed with rc=$rc" >&2
+            cat /tmp/wish-release.json 2>/dev/null || true
+            exit "$rc"
+          fi
+          release=$(python3 -c 'import json; print(str(json.load(open("/tmp/wish-release.json"))["release"]).lower())')
+          reason=$(python3 -c 'import json; print(json.load(open("/tmp/wish-release.json"))["reason"])')
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "sha=$CURRENT_SHA" >> "$GITHUB_OUTPUT"
+          echo "release=$release reason=$reason"
+          mkdir -p /tmp/pages-snapshot
+          cp /tmp/wish-release.json /tmp/pages-snapshot/release.json
+          if [ -f /tmp/wish-snapshot.json ]; then cp /tmp/wish-snapshot.json /tmp/pages-snapshot/wish-snapshot.json; fi
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.release == 'true'
+        with:
+          name: wish-snapshot-input
+          path: /tmp/pages-snapshot/
+          retention-days: 1
+  build:
+    needs: decide
+    if: needs.decide.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.decide.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: wish-snapshot-input
+          path: /tmp/wish-snapshot-input
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests
-      - run: node --test counter/test_worker.mjs
+      - run: node --test counter/test_worker.mjs tests/frontend_state.test.mjs
       - run: python engine/build.py
         env:
           COUNTER_URL: ${{ vars.COUNTER_URL }}
           COUNT_SNAPSHOT_URL: ${{ vars.COUNT_SNAPSHOT_URL }}
           COUNT_WS_URL: ${{ vars.COUNT_WS_URL }}
           SITE_URL: ${{ vars.SITE_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
+          WISH_SNAPSHOT_FILE: /tmp/wish-snapshot-input/wish-snapshot.json
+          WISH_SOURCE_SHA: ${{ needs.decide.outputs.sha }}
       - run: python engine/check_js.py
       - uses: actions/upload-pages-artifact@v3
         with:
