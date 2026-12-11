@@ -42,19 +42,22 @@
 - **两条触感路径，都属渐进增强**：iOS 走透明的原生 `<input type="checkbox" switch>` 覆盖层，由系统在真实触摸时给出触感（不经过 JS，也不调 `navigator.vibrate`）；其他平台用 `navigator.vibrate`。两者互斥，原生路径生效时绝不再调标准振动接口，避免双重反馈；`prefers-reduced-motion` 下两条路径都静音。
 - **覆盖层的硬约束**（任一条被破坏，系统触感与命中会一起消失）：与可见按钮是**兄弟节点**、不嵌套任何交互控件；`position:absolute`，尺寸与位置取自按钮的**布局盒**（`offsetLeft/offsetTop/offsetWidth/offsetHeight`，不用动画后的 `getBoundingClientRect()`），`z-index:2`，只用 `opacity:0` 隐藏；禁止 `appearance:none`、`display:none`、`visibility:hidden`、`pointer-events:none`，禁止在 JS 里复位 `checked` 或销毁重建 input，禁止 `label.click()` 伪造点击。覆盖层接管指针后可见按钮拿不到 `:active`，用 `.is-pressed` 类镜像按下态。
 - **能力检测而非 UA 版本号**：临时挂载一个 `input[switch]` 量 `offsetWidth/offsetHeight`，≥30×18 才认定会渲染成开关（普通 checkbox 约 13 px，原生 switch 约 51×31）；再结合平台与触点数（iPadOS 13+ 的桌面 UA 走 `Macintosh + touch` 分支）。`?haptic=native|button` 只供自测与自动化强制，任何情况下都能回退到普通按钮。
-- **单一手势状态机**：`gesture={id,at,closedAt,counted,cancelled}` + `GESTURE_DOCK_MS=1500`。iOS 真实顺序是 `pointerdown → pointerup → change → click`，只有 `pointerdown` 结算计数；`change`/`click` 在最近一次手势沉降窗口内一律吞掉，所以「释放时再多加一次」和「取消后迟到的 `change`」都不会发生。滑出、`pointercancel`、`touchcancel`、`lostpointercapture`、窗口失焦、页面进入后台、DOM 重建都会 `stopWishHold()`；**已发生的有效计数不撤销**。
-- **节奏不变**：初始有效点击 + 400 ms 后首次重复 + 此后每 125 ms 一次；`activePointer` 与 `holdButton` 双重守卫保证一次手势只有一个连发定时器。
-- **Android 触觉按「每次有效命中」调用**：普通点击 `navigator.vibrate(8)`，第 20 次满圈用 `navigator.vibrate(25)` **替代**该次的 8 ms；长按自动重复的每次有效命中同样各调一次（125 ms 节奏），跨满圈时那一次必须是 25 ms。此前按 `pointerId` 对整个手势去重，导致长按只震一次，现已移除。仅当**同一次手势**内首次调用被系统拒绝（返回 false 或抛错）时，于正常抬手补一次（`flushHaptic`）；取消时直接丢弃（`discardHaptic`），取消/滑出绝不补震。
-- **iOS 长按连发是否逐次震动未经实机确认**：不在生产里写脚本循环、不伪造更重的满圈触感，只保留独立的 `haptic.html` 自检页做观测。
+- **手势序列去重**：`gesture` 记录当前 pointer 的 `changePending/clickPending`。iOS 真实顺序是 `pointerdown → pointerup → change → click`，只有 `pointerdown` 结算计数；该序列自己的迟到 `change`/`click` 各消费一次，不会在释放时重复加数。取消后的迟到 `change` 不补数；新的 `pointerdown` 立即建立新序列，`click.detail===0` 的键盘/辅助技术激活始终独立计数，不用 1500 ms 全局窗口封锁后续操作。滑出、`pointercancel`、`touchcancel`、相关 `lostpointercapture`、窗口失焦、页面进入后台、DOM 重建都会停止两个定时器；次要指针的取消/抬起不会结束主手势，**已发生的有效计数不撤销**。
+- **稳定命中边界**：原生路径直接取未缩放 input 的矩形；普通按钮用当前视觉中心与未动画的 `offsetWidth/offsetHeight` 还原布局矩形，避免 165 ms 按压缩放让静止在边缘的手指被误判滑出。窗口滚动、旋转与 ResizeObserver 继续更新覆盖层。
+- **节奏不变**：初始有效点击 + 400 ms 后首次重复 + 此后每 125 ms 一次；`activePointer`、pointer id 与 `holdButton` 共同守卫一次手势只有一个连发定时器。
+- **Android 触觉按「每次有效命中」调用**：普通点击 `navigator.vibrate(8)`，第 20 次满圈用 `navigator.vibrate(25)` **替代**该次的 8 ms；长按自动重复的每次有效命中同样各调一次（125 ms 节奏），跨满圈时那一次必须是 25 ms。仅当**同一次手势此前从未成功反馈**时保留一次正常抬手补偿；任一重复成功即清除补偿，之后单次失败不会重新武装。取消、滑出、后台、减弱动态效果时丢弃，取消/滑出绝不补震。
+- **覆盖层生命周期**：统一 `teardownNativeSwitch()` 断开 ResizeObserver、清理 input 引用与 `nativeHaptic`；挂载失败不残留 native 状态。`prefers-reduced-motion` 变化时先取消手势再卸载/重挂。生产保留已由用户确认单击有效的「捕获到可见按钮」路径；不把自检页的无捕获/input 自身捕获实验直接替换上线。
+- **iOS 长按连发是否逐次震动未经实机确认**：不在生产里写脚本循环、不伪造更重的满圈触感。独立 `haptic.html` 提供 A（纯 Switch）、B（当前生产捕获）、C（不转移捕获）、C+（捕获到 input 自身）对照，分别记录事件数、有效计数与用户主观触感；该页不调用 Vibration API，不能用来证明 Android 马达。
 
 
 ## 验证方式
 
 - `python -m unittest discover -s tests`：30 项（窗口过滤、泛词拒绝、拒绝理由上限、日期解析、构建门禁，
   以及自检页的离线 CSP、外链拒绝、网络调用拒绝 5 项）。
-- `node --test counter/test_worker.mjs`：34 项（Worker 写入/幂等/窗口/预算/限流/CORS/体积，加上广播核心的
-  首帧回源、旧值不覆盖新值、align 并发不回退、align 发现新值补播、节流与尾批 Alarm、关闭实时、休眠唤醒、
-  旧 `meta` 表补列）。
+- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 18 项。
+  前端用例直接执行模板中的真实内联脚本，覆盖长按节奏、稳定边界、多指/取消、AT 去重、8/25 ms 与补偿清理、
+  WS 有限预算、HTTP 独立世代、隐藏/休眠预算、POST/HTTP 权威值广播、锁旧回调与挂载失败回退；不访问网络。
+  旧模板 `d9086a1` 反向复跑时 14/18 失败，当前模板 18/18 通过。
 - 真实运行时（`wrangler dev --local`，workerd + D1 + Durable Object）：入口类导出、`stub.publish()` RPC、
   101 首帧、多客户端同一次广播、尾批 Alarm、断线重连、客户端上行关闭，共 7 项；另有实时链路 13 项、
   限额 3 项、预算 2 项、只读写入 3 项。
@@ -66,8 +69,14 @@
 - 一次握手分为三段：**连接建立**（`onopen`）、**首帧同步**（第一条有效计数）、**稳定连接**（存活 ≥30 秒）。
   只有稳定后才清零重连预算并退出降级——否则「101 后立刻断开」的短连会反复重置退避，永远进不了降级。
 - 首帧超时 8 秒：握手成功但没有计数同样按失败处理并重连，绝不把空连接当健康连接。
-- `COUNT_WS_URL` 未配置时仍可用 `COUNT_SNAPSHOT_URL` 进入 180 秒 × 5 次的降级读取；降级 fetch 带
-  `AbortController` 与世代校验，关闭/休眠后迟到的快照不会落到页面。
+- 连续 WS 失败最多 6 次后退避进入 5 分钟冷却，不在持续故障时无限握手；冷却结束只清除阻塞标记，
+  下一次真实活动、恢复在线或离开 10 分钟休眠后的首次交互才开启新阶段。稳定存活 ≥30 秒会重置预算。
+- `COUNT_WS_URL` 未配置时仍可选主，并由 leader 进入 180 秒 × 每活跃故障阶段最多 5 次的降级读取；
+  隐藏/显示和普通重连不重置该额度，只有稳定恢复、恢复在线或真正的新活动阶段才重置。HTTP 使用独立
+  `degradeGeneration`，WS 世代变化不会中止进行中的快照；停止/休眠/离线会 abort，过期响应与旧
+  `finally` 不得落地或重新调度。
 - 多标签页共享的是「最近一次收到的权威值」而不是可能滞后的 `confirmed`；新标签页用 `hello` 询问，
-  只有持锁的 leader 回应。休眠或隐藏的标签页不因共享消息改数，也不在这里挂定时器。
+  只有持锁的 leader 回应。WS、有效 HTTP 快照和任一标签页的 POST ACK 都通过同一机制同步；接收方不回声，
+  也不触发触觉。Web Locks 异常时回退本标签页读取，旧请求的 `finally` 不会清掉新一代 leader 状态。
+  休眠或隐藏的标签页不因共享消息改数，也不在这里挂定时器。
 - 页面隐藏/休眠时 `applySnapshot()` 直接合并权威值、不碰 DOM、不挂 `setTimeout`，回到前台再一次性重绘。

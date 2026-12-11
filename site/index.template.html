@@ -344,7 +344,8 @@ let idleTimer=0,sendTimer=0,frameId=0,retractAt=0,retractFrom=0,celebrateUntil=0
 let holdDelay=0,holdInterval=0,activePointer=null,holdButton=null,lastActivity=performance.now();
 // 实时读数状态：单连接、可休眠、失败降级；不靠常驻定时器轮询。
 let liveWs=null,liveEpoch=0,liveOpen=false,liveTries=0,liveTimer=0,liveStableAt=0,liveLeader=false,lockCtl=null;
-let degraded=false,degradeTimer=0,degradeUsed=0,remotePending=null,paceTimer=0,lastApplied=-Infinity,sleepTimer=0;
+let liveBlocked=false,liveRetryAt=0;
+let degraded=false,degradeTimer=0,degradeUsed=0,degradeGeneration=0,remotePending=null,paceTimer=0,lastApplied=-Infinity,sleepTimer=0;
 const wishReduced=matchMedia('(prefers-reduced-motion: reduce)'),queueKey='ew-wish-queue-v3';
 const validCount=n=>Number.isSafeInteger(n)&&n>=0;
 const pendingCount=()=>unsent+(inFlight?.amount||0);
@@ -370,14 +371,14 @@ function applySnapshot(){if(buffered===null||inFlight)return;
  if(protectedMotion()){remoteTimer=setTimeout(applySnapshot,Math.max(100,800-(performance.now()-lastHit)));return;}
  const n=buffered;buffered=null;confirmed=Math.max(confirmed??0,n);updateWish(true);}
 function stopWishHold(){clearTimeout(holdDelay);clearInterval(holdInterval);holdDelay=holdInterval=0;if(holdButton)holdButton.classList.remove('is-pressed');activePointer=null;holdButton=null;applySnapshot();}
-function cancelGesture(pointerId){markGestureCancelled(pointerId);discardHaptic(pointerId);stopWishHold();}
+function cancelGesture(pointerId){if(pointerId!=null&&activePointer!==null&&pointerId!==activePointer)return;markGestureCancelled(pointerId);discardHaptic(pointerId);stopWishHold();}
 function cancelAllGesture(){cancelGesture(null);}
 function paintWish(now=performance.now()){const btn=root.querySelector('#wish'),ring=btn?.querySelector('.wishring');if(!ring)return;let phase='idle',progress=0;if(cycleClicks){phase='collecting';progress=cycleClicks/WISH_GOAL;}else if(now<celebrateUntil){phase='celebrate';progress=1;}else if(retractAt&&now<retractAt+WISH_RETRACT&&!wishReduced.matches){phase='retracting';let t=Math.max(0,Math.min(1,(now-retractAt)/WISH_RETRACT));progress=retractFrom*(1-t)**2;}btn.dataset.phase=phase;ring.style.strokeDashoffset=String(100*(1-progress));ring.style.opacity=progress>0?'1':'0';btn.title=paused?'部分心愿尚未确认，等待重试或恢复网络':cycleClicks?`本圈 ${cycleClicks}/${WISH_GOAL} · 停止点击2秒自动提交`:pendingCount()?'心愿已合并，等待服务器确认':'点击或长按 · 每20次一个小彩蛋';}
 function tickWish(now){frameId=0;paintWish(now);if(now<celebrateUntil||(retractAt&&now<retractAt+WISH_RETRACT))frameId=requestAnimationFrame(tickWish);}
 function wakeWish(){if(!frameId)frameId=requestAnimationFrame(tickWish);}
 function scheduleSend(delay=0){clearTimeout(sendTimer);if(wishBusy||!pendingCount()||paused||(!PREVIEW&&(!apiUrl||!navigator.onLine)))return;sendTimer=setTimeout(flushWish,Math.max(delay,0,lastSend+WISH_SEND_INTERVAL-performance.now(),retryAt-performance.now()));}
 function batchId(){return `v2.${Math.floor(Date.now()/3600000)}.${crypto.randomUUID()}`;}
-async function flushWish(){if(wishBusy||!pendingCount()||paused||(!PREVIEW&&(!apiUrl||!navigator.onLine)))return;if(!inFlight){const amount=Math.min(100,unsent);try{inFlight={id:PREVIEW?'mock-'+(simRequests+1):batchId(),amount};}catch{paused=true;paintWish();return;}unsent-=amount;batchSince=Date.now();firstUnsent=unsent?performance.now():0;persistWish();}const batch=inFlight,epoch=generation;wishBusy=true;lastSend=performance.now();simRequests++;updateWish();paintWish();try{let result;if(PREVIEW){await new Promise(r=>setTimeout(r,360));if(epoch!==generation)return;mockTotal+=batch.amount;result={count:mockTotal};}else{const r=await fetch(apiUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(batch),credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(8000)});if(!r.ok){const e=new Error('write');e.status=r.status;const ra=r.headers.get('Retry-After');e.retry=ra?(Number.isFinite(Number(ra))?Number(ra)*1000:Math.max(0,Date.parse(ra)-Date.now())):0;throw e;}result=await r.json();}if(epoch!==generation)return;if(!validCount(result.count))throw Error('bad ACK');confirmed=Math.max(confirmed??0,result.count);inFlight=null;batchSince=0;retries=0;retryAt=0;persistWish();updateWish();applySnapshot();}catch(e){
+async function flushWish(){if(wishBusy||!pendingCount()||paused||(!PREVIEW&&(!apiUrl||!navigator.onLine)))return;if(!inFlight){const amount=Math.min(100,unsent);try{inFlight={id:PREVIEW?'mock-'+(simRequests+1):batchId(),amount};}catch{paused=true;paintWish();return;}unsent-=amount;batchSince=Date.now();firstUnsent=unsent?performance.now():0;persistWish();}const batch=inFlight,epoch=generation;wishBusy=true;lastSend=performance.now();simRequests++;updateWish();paintWish();try{let result;if(PREVIEW){await new Promise(r=>setTimeout(r,360));if(epoch!==generation)return;mockTotal+=batch.amount;result={count:mockTotal};}else{const r=await fetch(apiUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(batch),credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(8000)});if(!r.ok){const e=new Error('write');e.status=r.status;const ra=r.headers.get('Retry-After');e.retry=ra?(Number.isFinite(Number(ra))?Number(ra)*1000:Math.max(0,Date.parse(ra)-Date.now())):0;throw e;}result=await r.json();}if(epoch!==generation)return;if(!validCount(result.count))throw Error('bad ACK');confirmed=Math.max(confirmed??0,result.count);shareAuthority(result.count,true);inFlight=null;batchSince=0;retries=0;retryAt=0;persistWish();updateWish();applySnapshot();}catch(e){
   if(epoch!==generation)return;
   if(TERMINAL_STATUS.has(e.status)){
     // 服务端已明确拒绝这个批次：丢弃它，绝不换个新 ID 重提（可能已经成功，会双增）。
@@ -401,29 +402,34 @@ function wishEgg(btn){if(wishReduced.matches)return;const orb=btn.querySelector(
 //     （替代该次 8ms，不叠加），长按的每次有效计数同样尝试。这里不再按 pointerId 对整段手势
 //     去重，否则长按只会震一次。
 // 自动更新、ACK、广播、载入、无效操作都不触发；不排队、不连续震。
-let nativeHaptic=false,hapticCompensate=0,hapticOwner=null;
+let nativeHaptic=false,hapticCompensate=0,hapticOwner=null,hapticSucceeded=false;
 function vibrate(ms){try{return Boolean(navigator.vibrate&&navigator.vibrate(ms))}catch{return false}}
 function wishHaptic(ms,pointerId){
  if(nativeHaptic||wishReduced.matches)return;
- if(vibrate(ms))return;
- // 首次没成功（用户激活不足或系统拒绝）时，只给这一次真实手势留一次补偿机会，不排队。
- if(pointerId==null)return;
- if(!hapticCompensate){hapticCompensate=ms;hapticOwner=pointerId;}
- else if(hapticOwner===pointerId&&ms>hapticCompensate)hapticCompensate=ms;
+ if(pointerId!=null&&hapticOwner!==pointerId){hapticOwner=pointerId;hapticSucceeded=false;hapticCompensate=0;}
+ if(vibrate(ms)){
+  // 本段手势已经有过成功反馈：清掉早期失败留下的补偿，之后单次失败也不能重新武装它。
+  if(pointerId!=null){hapticSucceeded=true;hapticCompensate=0;}
+  return;
+ }
+ // 仅为「此前一次都没成功」的同一手势保留一次正常抬手补偿，不排队、不按重复次数累积。
+ if(pointerId==null||hapticSucceeded)return;
+ if(!hapticCompensate)hapticCompensate=ms;
+ else if(ms>hapticCompensate)hapticCompensate=ms;
 }
 // 只在同一手势的正常抬手（pointerup）调用；取消、滑出、后台一律 discard。
 function flushHaptic(pointerId){
- const ms=hapticCompensate,owner=hapticOwner;hapticCompensate=0;hapticOwner=null;
- if(ms&&(pointerId==null||owner===pointerId))vibrate(ms);
+ if(pointerId!=null&&hapticOwner!==pointerId)return;
+ const ms=hapticCompensate;hapticCompensate=0;hapticOwner=null;hapticSucceeded=false;
+ if(ms)vibrate(ms);
 }
-function discardHaptic(pointerId){if(pointerId==null||hapticOwner===pointerId){hapticCompensate=0;hapticOwner=null;}}
+function discardHaptic(pointerId){if(pointerId==null||hapticOwner===pointerId){hapticCompensate=0;hapticOwner=null;hapticSucceeded=false;}}
 
 // 单一手势状态机：一次真实手势会依次产生 pointerdown → pointerup → 原生 change → click。
 // 只有 pointerdown（或没有 pointerdown 时的 change/click 回退）结算计数，其余来源只去重；
 // 取消后的迟到 change 不得再加一次。
-const GESTURE_DOCK_MS=1500;
 let gesture=null,btWish=null;
-function beginGesture(pointerId){gesture={id:pointerId,at:performance.now(),closedAt:0,counted:false,cancelled:false};return gesture;}
+function beginGesture(pointerId,source){gesture={id:pointerId,source:source||'',at:performance.now(),closedAt:0,counted:false,cancelled:false,changePending:source==='pointer',clickPending:source==='pointer'};return gesture;}
 function endGesture(pointerId){
  const g=gesture;if(!g||(pointerId!=null&&g.id!==pointerId))return;
  g.counted=true;g.closedAt=performance.now();
@@ -432,12 +438,23 @@ function markGestureCancelled(pointerId){
  const g=gesture;if(!g||(pointerId!=null&&g.id!==pointerId))return;
  g.cancelled=true;g.closedAt=performance.now();
 }
-function gestureDocked(){const g=gesture;if(!g)return false;return performance.now()-(g.closedAt||g.at)<GESTURE_DOCK_MS;}
-// 原生 change / 真实 click 的统一入口：本手势已结算或已取消就只吞掉事件。
-function nativeTap(){
+// 不用 1500ms 全局窗口阻拦后续操作。每次真实 pointer 序列只消费属于自己的
+// 迟到 change/click；detail=0 的键盘/辅助技术激活始终独立计数。
+function nativeTap(kind,event){
  const btn=btWish||root.querySelector('#wish');if(!btn)return;
- if(gestureDocked())return;
- beginGesture(null);wishHit(btn,null);endGesture(null);
+ if(event&&event.type==='click'&&event.detail===0){
+  beginGesture(null,'keyboard');wishHit(btn,null);endGesture(null);return;
+ }
+ const g=gesture;
+ if(g&&g.id!==null&&g.closedAt){
+  // 每个真实 pointer 序列最多消费一次对应的迟到 change/click；新 pointerdown
+  // 会立刻替换 gesture。取消后的首个迟到 change/click 被消费且不补数，之后
+  // 到达的独立 click 视为新的辅助技术/程序化激活，不能永久吞掉。
+  if(kind==='change'&&g.changePending){g.changePending=false;return;}
+  if(kind==='click'&&g.clickPending){g.clickPending=false;return;}
+  if(g.cancelled&&kind==='change'&&!g.changePending)return;
+ }
+ beginGesture(null,kind);wishHit(btn,null);endGesture(null);
 }
 
 // iOS 原生 Switch：只做「能不能真的渲染成开关」的能力检测，不靠 UA 版本号猜。
@@ -462,8 +479,17 @@ function wantNativeSwitch(){
  const ios=/iP(hone|ad|od)/.test(ua)||(/Macintosh/.test(ua)&&touch); // iPadOS 13+ 桌面 UA
  return ios&&touch&&switchRenders();
 }
-let nativeInput=null,nativeBtn=null,nativeRO=null;
+let nativeInput=null,nativeBtn=null,nativeRO=null,nativeRow=null;
 // 命中区域取布局盒（offset*），不取动画后的 getBoundingClientRect：动画期间保持稳定。
+function stableWishRect(el,btn){
+ // 透明 input 自身不做缩放，直接用它的真实矩形。普通按钮的动画只以中心为
+ // 原点缩放，因此用当前视觉中心 + 未动画的 offset 尺寸还原布局矩形；滚动、
+ // 旋转和响应式布局仍取最新几何，不缓存过时的 client 坐标。
+ if(el&&el!==btn&&el.isConnected)return el.getBoundingClientRect();
+ const r=btn.getBoundingClientRect(),w=btn.offsetWidth||r.width,h=btn.offsetHeight||r.height;
+ const cx=r.left+r.width/2,cy=r.top+r.height/2;
+ return{left:cx-w/2,right:cx+w/2,top:cy-h/2,bottom:cy+h/2};
+}
 function placeNativeNow(){
  if(!nativeInput||!nativeBtn||!nativeBtn.isConnected)return false;
  const w=nativeBtn.offsetWidth,h=nativeBtn.offsetHeight;if(!w||!h)return false;
@@ -473,7 +499,15 @@ function placeNativeNow(){
  nativeInput.style.height=h+'px';
  return true;
 }
+function teardownNativeSwitch(){
+ cancelAllGesture();
+ if(nativeRO){try{nativeRO.disconnect()}catch{}}
+ const input=nativeInput;
+ if(input){input.onpointerdown=input.onpointermove=input.onpointerup=input.onpointercancel=input.onlostpointercapture=null;try{input.remove()}catch{}}
+ nativeInput=nativeBtn=nativeRO=nativeRow=null;nativeHaptic=false;
+}
 function mountNativeSwitch(btn,wire){
+ teardownNativeSwitch();
  if(!wantNativeSwitch())return null;
  const row=btn.parentElement;if(!row)return null;
  const input=document.createElement('input');
@@ -481,15 +515,12 @@ function mountNativeSwitch(btn,wire){
  input.id='wishnative';input.className='wishnative';
  input.tabIndex=-1;input.setAttribute('aria-hidden','true');input.setAttribute('autocomplete','off');
  row.appendChild(input);
- nativeInput=input;nativeBtn=btn;
- if(!placeNativeNow()){input.remove();nativeInput=nativeBtn=null;return null;}
+ nativeInput=input;nativeBtn=btn;nativeRow=row;
+ if(!placeNativeNow()){teardownNativeSwitch();return null;}
  nativeHaptic=true;
- // 每次重绘都重挂，命中区域随布局同步；不销毁重建 input 的做法只针对单次计数。
- if(nativeRO){try{nativeRO.disconnect()}catch{}}
- if(window.ResizeObserver){nativeRO=new ResizeObserver(()=>placeNativeNow());nativeRO.observe(btn);nativeRO.observe(row);}
+ if(window.ResizeObserver){try{nativeRO=new ResizeObserver(()=>placeNativeNow());nativeRO.observe(btn);nativeRO.observe(row);}catch{nativeRO=null;}}
  wire(input,btn);
- // change 是 iOS 上最可靠的信号：pointerdown 已结算时它只做去重。
- input.addEventListener('change',()=>nativeTap());
+ input.addEventListener('change',e=>nativeTap('change',e));
  return input;
 }
 function wishHit(btn,pointerId){markActivity();if(pendingCount()>=MAX_QUEUE||currentWish()===Number.MAX_SAFE_INTEGER){btn.title='待确认队列已满，请稍后再试';return;}lastHit=performance.now();settleNumber();clearTimeout(idleTimer);retractAt=0;celebrateUntil=0;if(!unsent)firstUnsent=lastHit;unsent++;cycleClicks++;persistWish();const full=cycleClicks===WISH_GOAL;updateWish();if(full){closeCycle(true);wishEgg(btn);}else{paintWish();idleTimer=setTimeout(()=>closeCycle(false),WISH_IDLE);}if(unsent>=100||lastHit-firstUnsent>=5000)scheduleSend();wishHaptic(full?WISH_HAPTIC_FULL_MS:WISH_HAPTIC_LIGHT_MS,pointerId);if(wishReduced.matches)return;
@@ -498,49 +529,55 @@ function wirePress(el,btn){
  el.onpointerdown=e=>{
   if(e.button!==0||!e.isPrimary||activePointer!==null)return;
   activePointer=e.pointerId;holdButton=btn;btn.classList.add('is-pressed');
-  beginGesture(e.pointerId);
+  beginGesture(e.pointerId,'pointer');
+  // 保留当前已经实机确认单击触感的捕获行为；无捕获/input 自身捕获只在
+  // haptic.html 的 C/C+ 对照组验证，未经真机证据不替换生产路径。
   try{btn.setPointerCapture(e.pointerId)}catch{}
   wishHit(btn,e.pointerId);
   if(gesture)gesture.counted=true;
   holdDelay=setTimeout(()=>{
-   if(holdButton===btn&&btn.isConnected){
+   if(holdButton===btn&&activePointer===e.pointerId&&btn.isConnected){
     wishHit(btn,e.pointerId);
     holdInterval=setInterval(()=>{
-     if(holdButton===btn&&btn.isConnected&&!document.hidden)wishHit(btn,activePointer);
-     else stopWishHold();
+     if(holdButton===btn&&activePointer===e.pointerId&&btn.isConnected&&!document.hidden)wishHit(btn,e.pointerId);
+     else if(activePointer===e.pointerId)cancelGesture(e.pointerId,'自动中止');
     },125);
    }
   },400);
  };
  el.onpointermove=e=>{
   if(e.pointerId!==activePointer)return;
-  const r=btn.getBoundingClientRect();
+  const r=stableWishRect(el,btn);
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)cancelGesture(e.pointerId);
  };
  el.onpointerup=e=>{
   if(e.pointerId!==activePointer)return;
-  flushHaptic(e.pointerId); // 只有这次手势真的没震成功时才补一次
+  flushHaptic(e.pointerId); // 只有此前从未成功反馈的手势才补一次
   endGesture(e.pointerId);
   stopWishHold();
  };
  el.onpointercancel=e=>cancelGesture(e.pointerId);
+ el.ontouchcancel=e=>{
+  if(activePointer===null)return;
+  const touches=e.changedTouches?[...e.changedTouches]:[];
+  // 次要触摸的 touchcancel 不得结束主手势；没有触点信息时才按当前手势处理。
+  if(!touches.length||touches.some(t=>t.identifier===activePointer))cancelGesture(activePointer);
+ };
  el.onlostpointercapture=e=>{if(e.pointerId===activePointer)cancelGesture(e.pointerId)};
 }
 window.addEventListener('resize',()=>placeNativeNow());window.addEventListener('orientationchange',()=>placeNativeNow());
+if(wishReduced.addEventListener)wishReduced.addEventListener('change',()=>{cancelAllGesture();const btn=root.querySelector('#wish');if(btn)mountNativeSwitch(btn,wirePress);});
 function bindWish(){
  const btn=root.querySelector('#wish');btWish=btn;
  wirePress(btn,btn);
  btn.oncontextmenu=e=>e.preventDefault();
- btn.onclick=e=>{
-  if(e.detail===0){beginGesture(null);wishHit(btn,null);endGesture(null);return} // 键盘 Space/Enter
-  nativeTap();                                                                // 鼠标/触屏回退
- };
+ btn.onclick=e=>nativeTap('click',e);
  mountNativeSwitch(btn,wirePress);
  updateWish();paintWish();
 }
 // Read transport: one hibernating WebSocket for the whole page, no polling while healthy.
 // 0–2min apply immediately, 2–5min merge & show at most every 30s, 5–10min every 60s, 10min sleep.
-const LIVE_TIMEOUT=8000,LIVE_STABLE=30000,LIVE_BACKOFF_MAX=60000,DEGRADE_EVERY=180000,DEGRADE_LIMIT=5,SLEEP_MS=600000;
+const LIVE_TIMEOUT=8000,LIVE_STABLE=30000,LIVE_BACKOFF_MAX=60000,LIVE_RETRY_LIMIT=6,LIVE_COOLDOWN=300000,DEGRADE_EVERY=180000,DEGRADE_LIMIT=5,SLEEP_MS=600000;
 const idleFor=()=>performance.now()-lastActivity;
 // 「有传输能力」与「现在想连」分开：没配 COUNT_WS_URL 时仍可以走 /count.json 降级，
 // 以前 wantLive() 依赖 wsUrl，导致少了实时地址时连降级都不启动。
@@ -557,13 +594,16 @@ if(BC)BC.onmessage=e=>{const d=e&&e.data;if(!d)return;
     if(!awake())return;
     if(validCount(d.count)){lastAuthority=Math.max(lastAuthority??0,d.count);acceptRemote(d.count);}
   }else if(d.type==='hello'){
-    if(liveLeader&&validCount(lastAuthority)){try{BC.postMessage({type:'count',count:lastAuthority});}catch{}}
+    if(liveLeader&&validCount(lastAuthority)){try{BC.postMessage({type:'count',count:lastAuthority,authority:true});}catch{}}
   }else if(d.type==='bye'&&wantLive()&&!lockCtl)wantConnection();};
+function shareAuthority(n,force=false){if(!validCount(n))return;lastAuthority=Math.max(lastAuthority??0,n);
+ // 只有 leader 的实时消息与本标签页真实 POST ACK 可以转发；收到的广播不再回声。
+ if(BC&&(force||liveLeader)){try{BC.postMessage({type:'count',count:lastAuthority,authority:true});}catch{}}}
 function acceptRemote(n){if(!validCount(n))return;if(confirmed!==null&&n<confirmed&&!inFlight)return;remotePending=remotePending===null?n:Math.max(remotePending,n);flushRemote();}
 // 时序保护：远端值只经 acceptSnapshot 的交互保护与 inFlight 门闩落到 confirmed。
 function flushRemote(){clearTimeout(paceTimer);paceTimer=0;if(remotePending===null||!awake())return;const age=idleFor();const pace=paceFor(age);if(!Number.isFinite(pace))return;const gap=pace?Math.max(0,lastApplied+pace-performance.now()):0;if(gap>0){paceTimer=setTimeout(flushRemote,gap);return;}const n=remotePending;remotePending=null;lastApplied=performance.now();acceptSnapshot(n);}
 function connectLive(){
-  if(!wantLive()||liveWs||liveTimer)return;
+  if(!wantLive()||liveWs||liveTimer||liveBlocked)return;
   if(!wsUrl){startDegrade();return;} // 只有快照地址：直接进 180s×5 的降级读取
   const epoch=++liveEpoch;let ws;
   try{ws=new WebSocket(wsUrl);}catch{scheduleLive();return;}
@@ -592,44 +632,58 @@ function connectLive(){
     let m;try{m=JSON.parse(e.data);}catch{return;}
     if(!m||m.type!=='count'||!validCount(m.count))return;
     clearTimeout(liveTimer);liveTimer=0;
-    lastAuthority=Math.max(lastAuthority??0,m.count);
+    shareAuthority(m.count);
     acceptRemote(m.count);
-    if(liveLeader&&BC){try{BC.postMessage({type:'count',count:m.count});}catch{}}
   };
   ws.onerror=()=>{try{ws.close();}catch{}};
   ws.onclose=lost;
 }
 // 「稳定连接」才清零重连预算并退出降级：只有真的连续存活够久，才认为实时链路是好的。
-function markStable(){stableTimer=0;if(!liveWs||!liveOpen||liveStable)return;if(performance.now()-connectAt<LIVE_STABLE){stableTimer=setTimeout(markStable,LIVE_STABLE);return;}liveStable=true;liveTries=0;stopDegrade();}
-// 指数退避 + 抖动；降级期间退回低频，避免与轮询叠加成高频请求。
+function markStable(){stableTimer=0;if(!liveWs||!liveOpen||liveStable)return;if(performance.now()-connectAt<LIVE_STABLE){stableTimer=setTimeout(markStable,LIVE_STABLE);return;}liveStable=true;resetLiveBudget();stopDegrade();}
+function resetLiveBudget(){liveTries=0;liveBlocked=false;liveRetryAt=0;degradeUsed=0;}
+// 指数退避 + 抖动；连续失败达到有限预算后进入冷却，不在持续故障时无限握手。
 function scheduleLive(){
   if(!wantLive())return;
   if(!wsUrl){startDegrade();return;}
   clearTimeout(liveTimer);liveTimer=0;clearTimeout(stableTimer);stableTimer=0;
+  if(liveBlocked){
+    // 不在后台每 5 分钟自行续一轮。定时器到期只清空 timer 句柄，保留 blocked
+    // 标记；下一次真实活动经 markActivity/wakeLive 开启完整的新阶段。
+    const left=Math.max(0,liveRetryAt-performance.now());
+    liveTimer=setTimeout(()=>{liveTimer=0;},left);
+    return;
+  }
+  if(liveTries>=LIVE_RETRY_LIMIT){
+    liveBlocked=true;liveRetryAt=performance.now()+LIVE_COOLDOWN;startDegrade();scheduleLive();return;
+  }
   const base=Math.min(LIVE_BACKOFF_MAX,(degraded?LIVE_BACKOFF_MAX:1000)*2**Math.min(liveTries,5));
   const delay=Math.max(1000,Math.round(base*(.5+Math.random()*.5)));
   liveTries++;liveTimer=setTimeout(()=>{liveTimer=0;connectLive();},delay);
   if(liveTries>=3)startDegrade();
 }
-// 降级读取：只在实时连接持续失败（或压根没配实时地址）时启用，180s 一次、每次会话最多 5 次。
-function startDegrade(){if(degraded||!wantLive()||!snapshotUrl)return;degraded=true;degradeUsed=0;planDegrade(0);}
+// 同一活跃故障阶段共享 HTTP 额度；只有稳定恢复或真正的新活动阶段才清零。
+function startDegrade(){if(!wantLive()||!snapshotUrl)return;
+ if(!degraded){degraded=true;degradeGeneration++;}
+ if(!degradeTimer&&!degradeCtl&&degradeUsed<DEGRADE_LIMIT)planDegrade(0);
+}
 function planDegrade(delay){clearTimeout(degradeTimer);degradeTimer=0;if(!degraded||!wantLive()||degradeUsed>=DEGRADE_LIMIT)return;degradeTimer=setTimeout(pollOnce,delay);}
 async function pollOnce(){
   degradeTimer=0;
   if(!degraded||!wantLive()||degradeUsed>=DEGRADE_LIMIT)return;
   degradeUsed++;
-  // 显式 AbortController + 世代校验：关闭/休眠后迟到的快照不得落到页面上。
-  const epoch=liveEpoch,ctl=new AbortController();degradeCtl=ctl;
+  // HTTP 使用独立世代：WS 正常重连不取消它；只有 stop/新 Degrade 阶段才使响应失效。
+  const generation=degradeGeneration,ctl=new AbortController();degradeCtl=ctl;
   const timer=setTimeout(()=>{try{ctl.abort();}catch{}},8000);
+  let current=()=>generation===degradeGeneration&&degraded&&wantLive();
   try{
     const r=await fetch(snapshotUrl,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:ctl.signal});
-    if(epoch!==liveEpoch||!degraded)return;
-    if(r.ok){const j=await r.json();if(epoch!==liveEpoch||!degraded)return;if(validCount(j&&j.count)){lastAuthority=Math.max(lastAuthority??0,j.count);acceptRemote(j.count);}}
+    if(!current())return;
+    if(r.ok){const j=await r.json();if(!current())return;if(validCount(j&&j.count)){shareAuthority(j.count,true);acceptRemote(j.count);}}
   }catch{}
   finally{clearTimeout(timer);if(degradeCtl===ctl)degradeCtl=null;}
-  planDegrade(DEGRADE_EVERY);
+  if(current())planDegrade(DEGRADE_EVERY);
 }
-function stopDegrade(){degraded=false;clearTimeout(degradeTimer);degradeTimer=0;if(degradeCtl){const c=degradeCtl;degradeCtl=null;try{c.abort();}catch{}}}
+function stopDegrade(){degraded=false;degradeGeneration++;clearTimeout(degradeTimer);degradeTimer=0;if(degradeCtl){const c=degradeCtl;degradeCtl=null;try{c.abort();}catch{}}}
 function closeLive(){liveEpoch++;if(liveWs){try{liveWs.close();}catch{}liveWs=null;}liveOpen=false;liveStable=false;clearTimeout(liveTimer);liveTimer=0;clearTimeout(stableTimer);stableTimer=0;stopDegrade();clearTimeout(paceTimer);paceTimer=0;releaseLock();}
 function releaseLock(){liveLeader=false;if(lockCtl){const c=lockCtl;lockCtl=null;try{c.abort();}catch{}}}
 function sleepLive(){const leader=liveLeader;closeLive();remotePending=null;clearTimeout(sleepTimer);sleepTimer=0;if(leader&&BC)try{BC.postMessage({type:'bye'});}catch{}}
@@ -637,32 +691,51 @@ function armSleep(){clearTimeout(sleepTimer);sleepTimer=0;const left=SLEEP_MS-id
 // 同源多标签页共享一条连接：Web Locks 选主、BroadcastChannel 分发；不支持时降级为各自连接。
 function wantConnection(){
   if(!wantLive())return;
-  if(!wsUrl){startDegrade();return;}
-  if(!BC||!navigator.locks){liveLeader=true;connectLive();return;}
+  if(!BC||!navigator.locks){liveLeader=true;if(wsUrl)connectLive();else startDegrade();return;}
+  // 冷却期间 leader 锁仍在；真实活动唤醒时直接复用 leader 身份，不能被 lockCtl 挡住。
+  if(liveLeader){if(wsUrl){if(!liveWs&&!liveTimer)connectLive();}startDegrade();return;}
   if(lockCtl)return;
   const ctl=new AbortController();lockCtl=ctl;
   try{BC.postMessage({type:'hello'});}catch{}
-  navigator.locks.request('ew-live-v1',{mode:'exclusive',signal:ctl.signal},()=>{
-    if(ctl.signal.aborted)return;
+  const becomeLeader=()=>{
+    if(ctl.signal.aborted||lockCtl!==ctl)return;
     liveLeader=true;
     if(!wantLive()){releaseLock();return;}
-    connectLive();
-    return new Promise(res=>{ctl.signal.addEventListener('abort',()=>res(),{once:true});});
-  }).catch(()=>{}).finally(()=>{
-    // 锁被释放/异常终止时把状态收干净，之后的 markActivity 还能重新接管。
-    if(lockCtl===ctl)lockCtl=null;
-    liveLeader=false;connectAt=0;
-  });
+    if(wsUrl)connectLive();else startDegrade();
+  };
+  try{
+    const pending=navigator.locks.request('ew-live-v1',{mode:'exclusive',signal:ctl.signal},()=>{
+      if(ctl.signal.aborted||lockCtl!==ctl)return;
+      becomeLeader();
+      return new Promise(res=>{ctl.signal.addEventListener('abort',()=>res(),{once:true});});
+    });
+    // 某些 Web Locks 实现/异常环境会同步抛错或返回 rejected promise；回退本标签页读取。
+    if(pending&&typeof pending.catch==='function')pending.catch(()=>{
+      if(lockCtl!==ctl)return;
+      lockCtl=null;liveLeader=true;if(wsUrl)connectLive();else startDegrade();
+    }).finally(()=>{
+      // 只有仍停留在「等待此 ctl」状态的旧请求才清理；异常回退已接管的
+      // liveLeader=true 或新一代 lockCtl 都不能被这里覆盖。
+      if(lockCtl!==ctl)return;
+      lockCtl=null;liveLeader=false;connectAt=0;
+    });
+  }catch{
+    if(lockCtl===ctl){lockCtl=null;liveLeader=true;if(wsUrl)connectLive();else startDegrade();}
+  }
 }
 function wakeLive(){armSleep();if(!wantLive())return;wantConnection();if(remotePending!==null)flushRemote();}
-function markActivity(){const now=performance.now(),was=now-lastActivity>=SLEEP_MS;lastActivity=now;armSleep();if(was){wakeLive();return;}if(!liveWs&&!liveTimer)wantConnection();if(remotePending!==null)flushRemote();if(paused&&retries>=6&&now-lastSend>60000){retries=0;retryAt=0;paused=false;scheduleSend();}}
+function markActivity(){const now=performance.now(),was=now-lastActivity>=SLEEP_MS;lastActivity=now;armSleep();
+ // 故障冷却中不因为普通动画/广播频繁重置预算；冷却已过的第一次真实活动，
+ // 或离开 10 分钟休眠后的首次活动，才开启新的读取阶段。
+ if(was||(liveBlocked&&now>=liveRetryAt)){clearTimeout(liveTimer);liveTimer=0;resetLiveBudget();}
+ if(was){wakeLive();return;}if(!liveWs&&!liveTimer)wantConnection();if(remotePending!==null)flushRemote();if(paused&&retries>=6&&now-lastSend>60000){retries=0;retryAt=0;paused=false;scheduleSend();}}
 for(const event of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(event,e=>{if(e.isTrusted)markActivity()},{passive:true});
 window.addEventListener('blur',()=>cancelAllGesture());
-document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAllGesture();closeCycle(false);persistWish();closeLive();}else{lastActivity=performance.now();armSleep();wakeLive();if(buffered!==null)applySnapshot();else updateWish();scheduleSend();}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAllGesture();closeCycle(false);persistWish();closeLive();}else{const woke=idleFor()>=SLEEP_MS;lastActivity=performance.now();if(woke)resetLiveBudget();armSleep();wakeLive();if(buffered!==null)applySnapshot();else updateWish();scheduleSend();}});
 window.addEventListener('offline',()=>{closeLive();});
-window.addEventListener('online',()=>{lastActivity=performance.now();if(retries<6)paused=false;wakeLive();scheduleSend();});
+window.addEventListener('online',()=>{lastActivity=performance.now();resetLiveBudget();if(retries<6)paused=false;wakeLive();scheduleSend();});
 window.addEventListener('pagehide',()=>{persistWish();closeLive();});
-window.addEventListener('pageshow',e=>{if(e.persisted){lastActivity=performance.now();wakeLive();if(buffered!==null)applySnapshot();else updateWish();scheduleSend();}});
+window.addEventListener('pageshow',e=>{if(e.persisted){lastActivity=performance.now();resetLiveBudget();wakeLive();if(buffered!==null)applySnapshot();else updateWish();scheduleSend();}});
 const systemTheme=matchMedia("(prefers-color-scheme: dark)");let themeMode="auto";try{const v=localStorage.getItem("ew-theme-v1");if(["auto","light","dark"].includes(v))themeMode=v}catch{};const themeIcons={auto:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>`,light:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>`,dark:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/></svg>`};const themeNames={auto:"跟随系统",light:"浅色",dark:"深色"};let dark=themeMode==="dark"||(themeMode==="auto"&&systemTheme.matches),pro=/\/professional\/(?:index\.html)?$/.test(location.pathname),filter='全部',selected=null,opened=new Set(),saved=new Set(),about=false,privacyOpen=false;try{saved=new Set(JSON.parse(localStorage.getItem('ew-saved-v1')||'[]'))}catch{};const hue=p=>({spray:'green',combo:'rose',supply:'ochre',patch:'purple'}[p.color]);
 function render(){cancelAllGesture();root.className=dark?'dark':'';let rows=history.filter(p=>(!selected||(pro?selected===p.id:memberOf(p.id)===selected))&&(filter==='全部'||(filter==='我的关注'?isSaved(memberOf(p.id)):p.type===filter))).sort((a,b)=>b.date.localeCompare(a.date));rows=rows.filter((p,i,all)=>all.findIndex(q=>q.eventId===p.eventId)===i);root.innerHTML=`<div class="nav"><div class="brand"><span class="brandmark"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5 13h4l2-5 3 8 2-3h3"/></svg></span>EstroWatch <span class="muted">CN</span></div><div class="tools"><button class="tool" id="mode">${pro?'普通视图':'专业视图'}</button><div class="theme-wrap"><button class="tool" id="theme" aria-label="主题：${themeNames[themeMode]}" title="主题：${themeNames[themeMode]}" aria-expanded="false">${themeIcons[themeMode]}<span class="theme-current">${themeMode==="auto"?"自动":themeNames[themeMode]}</span><svg class="theme-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div class="theme-menu" id="theme-menu" hidden>${Object.keys(themeNames).map(m=>`<button data-theme="${m}" aria-pressed="${m===themeMode}">${themeIcons[m]}<span>${themeNames[m]}</span>${m===themeMode?`<svg class="theme-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>`:""}</button>`).join("")}</div></div></div></div><div class="main"><div class="hero"><div class="hero-copy"><div class="kicker">ESTROGEN WATCH · CHINA</div><h1><span>中国雌激素</span><wbr><span>动态追踪</span></h1><p class="desc">关注新产品，记录每一步进展。</p></div><div class="hero-art" aria-hidden="true">${art}</div><div class="wishrow"><div class="live"><span class="dot"></span>资料截至 ${esc(monitor.lastPublished||'暂无')}</div><button class="wish" id="wish" type="button" title="交互预览 · 点击或长按" aria-label="求求了，快上市"><span class="wishorb" aria-hidden="true"><span>🙏</span><svg viewBox="0 0 38 38"><circle class="wishring" cx="19" cy="19" r="17.5" pathLength="100"/></svg></span><span class="wishlabel">求求了，快上市</span><span class="wishcount" id="wishcount"><span class="wishnumber" id="wishnumber">${compactWish(currentWish())}</span></span></button></div></div>${pro?`<div class="professional"><div class="kicker">PROFESSIONAL VIEW</div><h2>产品与证据索引</h2><p class="desc">按产品查看当前证据、登记编号及后续观察节点。</p><table><thead><tr><th>产品</th><th>当前阶段</th><th>证据</th></tr></thead><tbody>${products.map(p=>`<tr><td>${p.n}</td><td>${p.s}</td><td><a href="${p.url}" target="_blank" rel="noopener noreferrer">${p.ref}</a></td></tr>`).join('')}</tbody></table><p class="muted"><a href="products.csv">CSV 导出</a> · <a href="products.json">JSON 数据</a> · <a href="status.json">监测状态</a></p></div>`:`<div class="featured"><div class="featured-copy"><div class="kicker">LATEST UPDATE · ${newest?newest.date.slice(5):'—'}</div><h2>${newest?newest.n:'暂无已核验动态'}</h2><p class="desc">${newest?newest.desc:'等待公开资料核验。'}</p><button class="link" id="featured">了解这次进展 ↗</button></div><div class="art" aria-hidden="true"><svg viewBox="0 0 140 112" fill="none"><circle cx="80" cy="57" r="48" fill="var(--card)" opacity=".34"/><g transform="rotate(-9 60 57)"><rect x="23" y="21" width="68" height="76" rx="9" fill="var(--card)" stroke="currentColor" stroke-width="1.4"/><rect x="33" y="32" width="48" height="10" rx="3" fill="var(--lav)"/><path d="M35 50h29m-29 7h22" stroke="currentColor" opacity=".55" stroke-linecap="round"/><rect x="35" y="65" width="24" height="22" rx="5" fill="var(--lav)" stroke="currentColor"/><path d="M40 76h14" stroke="currentColor" stroke-dasharray="2 2"/></g><g transform="rotate(8 100 77)"><rect x="77" y="54" width="45" height="45" rx="9" fill="var(--mint)" stroke="var(--green)"/><path d="M85 85l10-10 8 4 11-15m-9 0h9v9" stroke="var(--green)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g><path d="M112 17v12m-6-6h12M13 65v8m-4-4h8" stroke="var(--rose)" stroke-width="1.7" stroke-linecap="round"/></svg></div></div><div class="sectionhead"><div><h2>正在关注</h2><p class="muted">看看它们走到哪一步了</p></div><button class="link" id="favorites">☆ 我的关注 ${savedGroupCount()||''}</button></div><div class="watch">${displayProducts.map(p=>`<div class="product ${selected===p.id?'selected':''}"><button class="star ${isSaved(p.id)?'saved':''}" data-save="${p.id}" aria-label="关注${p.n}">${isSaved(p.id)?'★':'☆'}</button><button data-product="${p.id}" style="border:0;background:none;padding:0;text-align:left;width:100%"><div class="picon ${p.color}">${p.type==='喷雾剂'?spray:patch}</div><h3>${p.n}</h3><p class="muted">${p.type}</p><div class="state" style="color:var(--${hue(p)})">${p.s}</div></button></div>`).join('')}</div>`}<div id="timeline-title" class="sectionhead"><h2>${selected?((displayProducts.find(p=>p.id===selected)||products.find(p=>p.id===selected))?.n||'')+' · 进展':'进展时间线'}</h2>${selected?'<button id="reset" class="link">查看全部</button>':'<span class="muted">最新优先</span>'}</div><div class="tabs">${['全部','贴片','复方及序贯贴片','喷雾剂','我的关注'].map(t=>`<button class="tab ${filter===t?'on':''}" data-filter="${t}">${t}</button>`).join('')}</div><div class="timeline">${rows.length?rows.map(p=>`<div class="event"><span class="node" style="background:var(--${hue(p)})"></span><div class="date">${p.date}</div><div class="entry"><div class="entrytop"><span class="muted">${p.c}</span><span class="tag ${p.color}">${p.s}</span></div><h3>${p.n}</h3><p class="desc">${p.desc}</p><div class="next">→ 接下来 · ${p.next}</div><button class="link" data-evidence="${p.eventId}">${opened.has(p.eventId)?'收起证据 −':'查看消息来源 ＋'}</button>${opened.has(p.eventId)||pro?`<div class="evidence"><strong>${p.ref}</strong><p>${p.e}</p><a href="${p.url}" target="_blank" rel="noopener noreferrer">${'阅读来源'} ↗</a></div>`:''}</div></div>`).join(''):'<div class="empty">还没有关注的产品，点击产品卡片上的星星即可添加。</div>'}</div><div class="monitor"><div class="mini"><span style="color:var(--green)">◉</span> <strong>自动追踪</strong><p class="muted">${esc(monitor.summary||'计划每日检查公开信息')}</p><p class="muted">${esc(monitor.lastRun||'尚未运行')}</p></div><div class="mini"><span style="color:var(--rose)">◔</span> <strong>RSS 订阅</strong><p class="muted">不错过重要的新消息</p><p class="muted">${monitor.rss?'<a href="rss.xml">RSS 订阅 ↗</a>':'尚未启用'}</p></div></div><button class="link" id="about">${about?'收起项目说明 −':'关于数据与追踪方式 ＋'}</button>${about?'<div class="evidence">计划追踪国家药监局、药审中心、临床登记及药企公告。自动更新须经过证据校验，存在疑义的消息进入待审核队列。现有产品供应与新品审批分别记录。<p><a href="status.json">查看数据源检查状态</a></p></div>':''}<div class="privacy-actions"><button class="link" id="privacy" aria-expanded="${privacyOpen}">${privacyOpen?'收起隐私说明 −':'隐私说明 ＋'}</button><button class="link" id="clear-local">清除本地记录</button></div>${privacyOpen?`<div class="privacy-copy">本站无需注册，不主动收集姓名、联系方式或用药情况。关注与主题仅保存在浏览器；清除本地记录不会撤销已确认的心愿。${PREVIEW?'此预览的计数与自动更新均为本地模拟，不连接生产计数服务。':'公开计数快照仅包含累计数和更新时间；许愿接口以随机批次去重，IP 用于限流，托管平台可能处理必要网络请求信息。批次保留期限以实际部署说明为准。'}<p>当前${PREVIEW?'模拟':''}累计计数：${currentWish()?.toLocaleString('zh-CN')??'尚未取得'}${pendingCount()?'（含待确认心愿）':''}</p></div>`:''}<div class="footer">EstroWatch CN · 开放信息追踪项目<br>不提供用药建议 · 公开资料观察<div class="footer-credit"><span>由 <strong>云云朮</strong> 维护</span><a href="https://x.com/yunyunyshu" target="_blank" rel="noopener noreferrer" aria-label="云云朮的 X 主页"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.9 2H22l-6.8 7.8L23.2 22h-6.3l-4.9-7.4L5.5 22H2.3l7.3-8.4L1.9 2h6.5l4.4 6.7L18.9 2ZM17.8 20h1.7L7.5 4H5.7Z"/></svg>X</a><a href="https://github.com/hello-yunshu/estrowatch-cn" target="_blank" rel="noopener noreferrer" aria-label="EstroWatch CN GitHub 仓库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-4 1-4-2-6-2m12 5v-4a3 3 0 0 0-1-2.3c3.3-.4 6.8-1.6 6.8-7.3A5.7 5.7 0 0 0 19.3 4a5.3 5.3 0 0 0-.1-4S18 0 15 2a15 15 0 0 0-6 0C6 0 4.8 0 4.8 0a5.3 5.3 0 0 0-.1 4 5.7 5.7 0 0 0-1.5 4.4c0 5.7 3.5 6.9 6.8 7.3A3 3 0 0 0 9 18v4" transform="translate(0 1) scale(.95)"/></svg>GitHub</a></div></div></div>`;
 bindWish();

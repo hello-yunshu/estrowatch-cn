@@ -16,7 +16,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests
-      - run: node --test counter/test_worker.mjs
+      - run: node --test counter/test_worker.mjs tests/frontend_state.test.mjs
       - run: python engine/build.py
         env:
           SITE_URL: https://example.com/estrowatch-cn/
