@@ -25,6 +25,7 @@ function makeButton() {
   return {
     isConnected: true,
     title: '',
+    setAttribute() {},
     offsetLeft: 20,
     offsetTop: 30,
     offsetWidth: 200,
@@ -124,7 +125,7 @@ async function harness(options = {}) {
   const root = { className: '', innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
   // The production fetch uses AbortSignal.timeout for POST retries.
   AbortSignal.timeout = () => new AbortController().signal;
-  const memory = new Map(Object.entries(options.storage || {}));
+  const memory = options.sharedStorage || new Map(Object.entries(options.storage || {}));
   const storage = options.storageThrows ? {
     getItem() { throw new Error('storage blocked'); },
     setItem() { throw new Error('storage blocked'); },
@@ -154,7 +155,7 @@ async function harness(options = {}) {
   const bootstrapAt = source.indexOf('\nfunction render(){');
   if (bootstrapAt < 0) throw new Error('view boundary not found');
   source = source.slice(0, bootstrapAt) + '\n';
-  source += `\n;const realApplySnapshot=applySnapshot;globalThis.__api={
+  source += `\n;const realApplySnapshot=applySnapshot,realUpdateWish=updateWish;const paintCalls=[];globalThis.__api={
     get unsent(){return unsent},set unsent(v){unsent=v},
     get confirmed(){return confirmed},set confirmed(v){confirmed=v},
     get displaySeed(){return displaySeed},set displaySeed(v){displaySeed=v},
@@ -166,6 +167,13 @@ async function harness(options = {}) {
     get storedAuthority(){return null},
     acceptSnapshot,applySnapshot,updateWish,persistAuthority,readAuthorityCache,paintNumber,onNumberFlowReady,
     restoreSnapshot:()=>{applySnapshot=realApplySnapshot},
+    settleAckForTest:(n,ownAmount=0)=>{displayHold=null;confirmed=n;displaySeed=n;sessionAuthority=n;authorityUnconfirmed=false;if(ownAmount)lastAcknowledgedOwn=ownAmount;updateWish(false);},
+    restoreAnimation:()=>{updateWish=realUpdateWish;paintNumber=(el,value,animate=false)=>{paintCalls.push({value,animate});};},
+    get paintCalls(){return paintCalls},
+    get settledOwn(){return typeof settledOwn==='undefined'?null:settledOwn},
+    get authorityObservedAt(){return authorityObservedAt},
+    set lastHit(v){lastHit=v},get lastHit(){return lastHit},
+    shareAuthority,acceptRemote,
     get inFlight(){return inFlight},set inFlight(v){inFlight=v},
     get wishBusy(){return wishBusy},set wishBusy(v){wishBusy=v},
     get paused(){return paused},set paused(v){paused=v},
@@ -232,6 +240,7 @@ async function harness(options = {}) {
     api, button, advance, timers, timerCalls, sockets, channels, fetchCalls, votes, document, window,
     now: () => now,
     storedAuthority: () => storage.getItem('ew-wish-authority-v1'),
+    storage,
     emitDocument(type) { for (const fn of docListeners.get(type) || []) fn({}); },
     emitWindow(type) { for (const fn of winListeners.get(type) || []) fn({}); },
     pointer(type, id = 1, extra = {}) {
@@ -269,15 +278,16 @@ test('newer valid local authority wins; corrupt/future cache falls back to Pages
 
 test('recovered inFlight is not added to a seed that may already include it', async () => {
   const q = JSON.stringify({ unsent: 0, inFlight: batch, since: Date.now() });
-  const h = await harness({ pageSnapshot: { count: 12860, observedAt: new Date().toISOString() }, storage: { 'ew-wish-queue-v3': q } });
+  const h = await harness({ pageSnapshot: { count: 12860, observedAt: new Date().toISOString() }, storage: { 'ew-wish-queue-v3': q }, fetch: async (url, init = {}) => String(url).endsWith('/wishes') && init.method === 'POST' ? { ok: true, json: async () => ({ count: 12936 }) } : { ok: true, json: async () => ({ count: 12936 }) } });
+  h.api.restoreSnapshot();
   assert.equal(h.api.recoveredInFlight, true);
   assert.equal(h.api.currentWish, 12860);
   h.api.acceptSnapshot(12936);
   assert.equal(h.api.confirmed, null, 'remote value waits for uncertain in-flight settlement');
   await h.api.flushWish();
   await flushMicrotasks();
-  assert.equal(h.api.confirmed, 1000);
-  assert.equal(h.api.currentWish, 1000, 'ACK replaces the uncertain baseline rather than adding 3');
+  assert.equal(h.api.confirmed, 12936);
+  assert.equal(h.api.currentWish, 12936, 'ACK replaces the uncertain baseline rather than adding 3');
   assert.equal(h.api.recoveredInFlight, false);
 });
 
@@ -286,11 +296,12 @@ test('ACK below a valid cached authority cannot regress count or cache', async (
   const h = await harness({
     pageSnapshot: { count: 13000, observedAt: new Date().toISOString() },
     storage: cache,
-    fetch: async () => ({ ok: true, json: async () => ({ count: 12900 }) }),
+    fetch: async (url, init = {}) => ({ ok: true, json: async () => ({ count: init.method === 'POST' ? 12900 : 12936 }) }),
   });
+  h.api.restoreSnapshot();
   h.api.unsent = 1;
   await h.api.flushWish();
-  await flushMicrotasks();
+  for (let i = 0; i < 5; i++) await flushMicrotasks();
   assert.equal(h.api.confirmed, 12936);
   assert.equal(h.api.currentWish, 12936);
   assert.equal(JSON.parse(h.storedAuthority()).count, 12936);
@@ -298,11 +309,15 @@ test('ACK below a valid cached authority cannot regress count or cache', async (
 
 test('newly started inFlight stays optimistic, then ACK settles once', async () => {
   const h = await harness({ pageSnapshot: { count: 100, observedAt: new Date().toISOString() } });
+  h.api.restoreSnapshot();
+  h.api.lastHit = h.api.now;
   h.api.unsent = 3;
   await h.api.flushWish();
   // flushWish moves all unsent into a new inFlight before awaiting ACK; the
   // default mock resolves immediately, so inspect the settled result and POST.
-  assert.equal(h.api.currentWish, 1000);
+  assert.equal(h.api.currentWish, 103, 'own 3 clicks remain still during interaction protection');
+  await h.advance(850);
+  assert.equal(h.api.currentWish, 1000, 'remote ACK net increase settles after protection');
   assert.equal(h.fetchCalls.filter((c) => String(c.url).endsWith('/wishes')).length, 1);
 });
 
@@ -328,6 +343,123 @@ test('clearing authority cache suppresses immediate rewrite in this page', async
   assert.equal(JSON.parse(h.storedAuthority()).count, 130);
 });
 
+test('persistAuthority merges a newer cross-tab cache before writing', async () => {
+  const h = await harness({ storage: { 'ew-wish-authority-v1': JSON.stringify({ version: 1, count: 12936, observedAt: Date.now() - 60000 }) } });
+  h.storage.setItem('ew-wish-authority-v1', JSON.stringify({ version: 1, count: 13000, observedAt: Date.now() - 30000 }));
+  h.api.persistAuthority(12950, true);
+  assert.equal(JSON.parse(h.storedAuthority()).count, 13000);
+  assert.equal(h.api.lastAuthority, 13000);
+  const oldObserved = Date.now() - 3600000;
+  h.storage.setItem('ew-wish-authority-v1', JSON.stringify({ version: 1, count: 13001, observedAt: oldObserved }));
+  h.api.persistAuthority(12950, true);
+  assert.equal(JSON.parse(h.storedAuthority()).count, 13001);
+  assert.equal(JSON.parse(h.storedAuthority()).observedAt, oldObserved, 'stale input must not rewrite observation time');
+});
+
+test('authority-clear message suppresses cache restoration in another tab', async () => {
+  const h = await harness({ storage: { 'ew-wish-authority-v1': JSON.stringify({ version: 1, count: 120, observedAt: Date.now() }) } });
+  h.api.BC.onmessage({ data: { type: 'authority-clear' } });
+  h.api.persistAuthority(131, true);
+  assert.equal(h.storedAuthority(), null);
+  assert.equal(h.api.lastAuthority, null);
+});
+
+test('high Pages seed is not immediately overwritten by a lower ACK; verified GET can correct it', async () => {
+  let gets = 0, releaseGet;
+  const getGate = new Promise(resolve => { releaseGet = resolve; });
+  const h = await harness({
+    pageSnapshot: { count: 1350, observedAt: new Date().toISOString() },
+    storage: { 'ew-wish-authority-v1': JSON.stringify({ version: 1, count: 1320, observedAt: Date.now() - 1000 }) },
+    fetch: async (url, init = {}) => {
+      if (String(url).endsWith('/wishes') && init.method === 'POST') return { ok: true, json: async () => ({ count: 1340 }) };
+      if (String(url).endsWith('/wishes') && (!init.method || init.method === 'GET')) { gets++; await getGate; return { ok: true, json: async () => ({ count: 1340 }) }; }
+      return { ok: true, json: async () => ({ count: 1340 }) };
+    },
+  });
+  h.api.restoreSnapshot();
+  h.api.unsent = 1;
+  await h.api.flushWish();
+  for (let i = 0; i < 5; i++) await flushMicrotasks();
+  assert.equal(h.api.confirmed, null, 'lower ACK alone must not replace newer Pages seed before GET');
+  assert.equal(h.api.currentWish, 1350);
+  releaseGet();
+  for (let i = 0; i < 5; i++) await flushMicrotasks();
+  assert.equal(gets, 1, 'one explicit authoritative read resolves the conflict');
+  assert.equal(h.api.confirmed, 1340);
+  assert.equal(h.api.currentWish, 1340);
+});
+
+test('ACK own amount stays static; remote net increase animates once after protection', async () => {
+  const h = await harness({
+    pageSnapshot: { count: 1286, observedAt: new Date().toISOString() },
+    fetch: async () => ({ ok: true, json: async () => ({ count: 1300 }) }),
+  });
+  h.api.restoreSnapshot();
+  h.api.restoreAnimation();
+  h.api.lastHit = 0;
+  h.api.unsent = 5;
+  await h.api.flushWish();
+  await flushMicrotasks();
+  assert.equal(h.api.currentWish, 1291);
+  assert.equal(h.api.paintCalls.at(-1).animate, false);
+  await h.advance(850);
+  const final = h.api.paintCalls.filter(c => c.value === 1300);
+  assert.equal(final.length >= 1, true);
+  assert.equal(final.at(-1).animate, true);
+  assert.equal(h.api.currentWish, 1300);
+});
+
+test('new clicks made while ACK is pending are not counted twice by display hold', async () => {
+  let resolvePost;
+  const h = await harness({
+    pageSnapshot: { count: 1286, observedAt: new Date().toISOString() },
+    fetch: () => new Promise(resolve => { resolvePost = resolve; }),
+  });
+  h.api.restoreSnapshot();
+  h.api.lastHit = h.api.now;
+  h.api.unsent = 5;
+  const sending = h.api.flushWish();
+  await flushMicrotasks();
+  h.api.unsent = 2;
+  assert.equal(h.api.currentWish, 1293);
+  resolvePost({ ok: true, json: async () => ({ count: 1300 }) });
+  await sending;
+  assert.equal(h.api.currentWish, 1293, 'held base 1286 + two unsent clicks');
+  await h.advance(850);
+  assert.equal(h.api.currentWish, 1302, 'the two new unsent clicks remain optimistic while remote base converges to 1300');
+});
+
+test('recovered batch ACK does not preserve a second optimistic amount', async () => {
+  const q = JSON.stringify({ unsent: 0, inFlight: batch, since: Date.now() });
+  const h = await harness({
+    pageSnapshot: { count: 12860, observedAt: new Date().toISOString() },
+    storage: { 'ew-wish-queue-v3': q },
+    fetch: async () => ({ ok: true, json: async () => ({ count: 12863 }) }),
+  });
+  h.api.restoreSnapshot();
+  await h.api.flushWish();
+  for (let i = 0; i < 4; i++) await flushMicrotasks();
+  assert.equal(h.api.currentWish, 12863);
+  assert.equal(h.api.confirmed, 12863);
+});
+
+test('ACK with only own accepted amount does not animate a remote change', async () => {
+  const h = await harness({
+    pageSnapshot: { count: 1286, observedAt: new Date().toISOString() },
+    fetch: async () => ({ ok: true, json: async () => ({ count: 1291 }) }),
+  });
+  h.api.restoreSnapshot();
+  h.api.restoreAnimation();
+  h.api.lastHit = 0;
+  h.api.unsent = 5;
+  await h.api.flushWish();
+  await flushMicrotasks();
+  const before = h.api.paintCalls.length;
+  await h.advance(850);
+  assert.equal(h.api.currentWish, 1291);
+  assert.equal(h.api.paintCalls.slice(before).some(c => c.animate === true), false);
+});
+
 test('unsupported Pages snapshot version is ignored', async () => {
   const h = await harness({ pageSnapshot: { version: 99, count: 12860, observedAt: new Date().toISOString() } });
   assert.equal(h.api.currentWish, null);
@@ -345,7 +477,7 @@ test('stale transport cannot lower a newer display seed or rewrite its cache', a
   assert.equal(JSON.parse(h.storedAuthority()).count, 12891);
   h.api.acceptSnapshot(12936);
   assert.equal(h.api.confirmed, 12936);
-  h.api.persistAuthority(12936, true);
+  await h.api.persistAuthority(12936, true);
   assert.equal(JSON.parse(h.storedAuthority()).count, 12936);
 });
 
