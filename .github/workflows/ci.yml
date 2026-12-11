@@ -20,4 +20,6 @@ jobs:
       - run: python engine/build.py
         env:
           SITE_URL: https://example.com/estrowatch-cn/
+          COUNTER_URL: https://api.example.com/wishes
+          COUNT_SNAPSHOT_URL: https://count.example.com/count.json
       - run: python engine/check_js.py

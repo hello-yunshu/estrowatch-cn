@@ -3,7 +3,7 @@
   <h1>EstroWatch CN</h1>
   <p><strong>中国雌激素动态追踪</strong></p>
   <p>关注新产品，记录每一步进展。</p>
-  <p><a href="https://hello-yunshu.github.io/estrowatch-cn/">访问网站</a> · <a href="https://hello-yunshu.github.io/estrowatch-cn/professional/">专业视图</a> · <a href="https://hello-yunshu.github.io/estrowatch-cn/rss.xml">RSS</a> · <a href="docs/DEPLOYMENT.md">部署指南</a></p>
+  <p><a href="https://estrowatch.hey.run/">访问网站</a> · <a href="https://estrowatch.hey.run/professional/">专业视图</a> · <a href="https://estrowatch.hey.run/rss.xml">RSS</a> · <a href="docs/DEPLOYMENT.md">部署指南</a></p>
 </div>
 
 ---
@@ -21,6 +21,14 @@ EstroWatch CN 是一个独立的公开信息追踪项目，关注雌激素产品
 公开来源 → 定时发现 → 去重与证据核验 → 更新网站
 
 以 GitHub Actions 每日检查公开资料，保留原始来源与历史记录。国家药监局、药审中心、临床试验登记平台有访问验证，这部分由人工核验后写入。AI 为可选的候选分类工具，默认关闭，不决定审批状态或上市时间。网站支持明暗主题自动切换、关注列表与 RSS。
+
+### 技术与隐私
+
+- 静态站由 GitHub Pages 构建发布（自定义域 `estrowatch.hey.run`），页面全部预渲染，无前端框架运行时。
+- 全站许愿计数用 Cloudflare Worker + D1：单语句原子写入、批次幂等、每 IP 限流与每日预算；`count.json` 快照 15 秒边缘缓存。
+- 数字滚动使用自托管 [NumberFlow](https://github.com/barvian/number-flow) 固定版本（MIT，见 `assets/vendor/number-flow.LICENSE.md`），不引用任何第三方 CDN。
+- 页面无 Cookie、无统计脚本、无外部请求；请求一律 `credentials: omit` + `no-referrer`，Worker 不采集日志、不落盘 IP。
+- 10 分钟无操作后停止自动读取与动画；重新交互或回到前台即恢复。
 
 ### 一起完善
 
