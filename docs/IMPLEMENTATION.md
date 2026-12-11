@@ -27,9 +27,11 @@
 
 ## 前端状态机
 
-- 首屏顺序为 Pages 内置 `monitor.wishSnapshot` → 同源 `ew-wish-authority-v1` 中较大的有效权威值 → WS/HTTP/ACK。`displaySeed` 只是未实时确认的展示基线，不冒充 `confirmed`；缓存只存服务端 count 与观测时间，不存未确认增量。页面不额外请求 `wish-snapshot.json`。
-- `confirmed ?? displaySeed`（权威/种子基线）+ `unsent`（本地未提交）+ 新发起 `inFlight` 的乐观量 → 展示值；**刷新恢复的 `inFlight` 不叠加**，因为静态快照或缓存可能已经包含该批次。保留原 ID 重放与远端值门闩，ACK 成功、明确拒绝或过期后再收敛；`pendingCount()` 驱动虚线胶囊、标题与无障碍待确认提示。
-- NumberFlow 使用 `defer`，主内联脚本不等待它；首屏先用 `compactWish()` 文本，组件就绪后无动画接管。首个真实值不从伪造的 0 滚动，远端可见变化仍使用 450/400/280 ms 原参数。存储损坏、未知版本、未来时间或禁用时回退到 Pages 种子；清除本地记录会删除权威缓存并抑制本次页面立即回写。
+- 首屏顺序为 Pages 内置 `monitor.wishSnapshot` → 同源 `ew-wish-authority-v1` 中较大的有效权威值 → WS/HTTP/ACK。`displaySeed` 只是未实时确认的展示基线，`sessionAuthority/confirmed` 是本会话已确认的高水位；缓存只存服务端 count 与观测时间，不存未确认增量。页面不额外请求 `wish-snapshot.json`。
+- 缓存写入先在标签页内排队，再使用现有 Web Locks 的独立 `ew-authority-v1` 排他锁，锁内重新读取并合并最新有效缓存；不支持锁时退化为同步读-合并-写。BroadcastChannel 与 `storage` 事件同步高水位。同值保留原 `observedAt`，不把旧数据重新标记为新观测。`ew-wish-authority-clear-v1` 是短时清除墓碑，阻止其他标签页排队中的旧值立刻恢复；它不存个人信息，也不阻止之后更高的真实值。
+- `displayHold/confirmed/displaySeed`（展示/权威基线）+ `unsent`（本地未提交）+ 新发起 `inFlight` 的乐观量 → 展示值；**刷新恢复的 `inFlight` 不叠加**。普通迟到低值不能覆盖会话高水位；未确认的高 Pages/异常缓存与低值 ACK 冲突时，保持显示并通过一次 `GET /wishes`（`no-store`，60 秒退避）做显式权威纠正，不能仅凭可能过期的 ACK 永久压低。保留原 ID 重放与批次门闩，ACK 成功、明确拒绝或过期后收敛。
+- ACK 先保留自己的乐观显示，不重复播放确认动画；只有 ACK/WS 中超出 ACK 前显示值的远端净增进入既有 `buffered/applySnapshot` 保护队列。最后一次点击后 800 ms、按住或彩蛋期间不应用，保护结束后合并并播放一次 NumberFlow；后续新增 `unsent` 仍即时 +1，不会被 hold 重复计算。
+- NumberFlow 使用 `defer`，主内联脚本不等待它；首屏先用 `compactWish()` 文本，组件就绪后无动画接管。首个真实值不从伪造的 0 滚动，远端可见变化仍使用 450/400/280 ms 原参数。存储损坏、未知版本、未来时间或禁用时回退到 Pages 种子并静默降级；当前标签页清除后不再回写，其他标签页遵守清除墓碑但不重置其实时显示。
 - 手动优先：自动滚动进行中点击先用 `settleNumber()` 结算到最新值，再 +1；连续点击/长按、最后一次点击后 800 ms、满圈彩蛋期间只缓存快照，保护结束后一次合并渲染。
 - 数字用 NumberFlow 渲染（`value` + `numberSuffix` 表达「万/亿/万亿」），外部 190 ms 胶囊动画与 165 ms 按钮回弹在独立 transform 容器上，互不干扰；NumberFlow 不可用时退回模板内的自包含数字列滚动。
 - 时钟基准统一为 `Date.now()`：批次的 `batchSince` 与可重试期限都用墙钟；`performance.now()`

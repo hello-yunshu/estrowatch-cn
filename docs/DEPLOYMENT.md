@@ -23,9 +23,10 @@
 1. push 到 main → `CI` 运行测试、构建与 JS 语法检查。
 2. 若 `PAGES_ENABLED=true`，`Publish Pages` 在 CI 或 Watch 成功后自动重建并部署（只读检出 main，不使用 PR 产物）。
 3. 需要立即发布：Actions → Publish Pages → Run workflow。正常 push、CI/Watch 与手动发布即使计数未变也会执行完整测试、构建和部署，并顺带刷新快照。
-4. 定时任务为 UTC 每小时第 17 分（GitHub 可能延迟，不保证整点或严格一小时新鲜）。仅 schedule 先读取已发布的同源 `wish-snapshot.json` 和一次 Worker `count.json`：计数相同且 `sourceSha` 与 main 一致时成功跳过，不安装依赖、不跑全量测试、不部署；计数增加、首次有效生成或站点代码落后时才继续。旧快照无法验证时停止发布，不能用空值覆盖；首次明确 404 且 Worker 也失败时，正常代码/资料发布仍可保持无计数种子，但定时任务会跳过。Worker 读取失败时保留旧快照。
-5. 所有发布共用 `estrowatch-pages` concurrency group，`cancel-in-progress: false` 串行排队；`decide` 输出本次 main SHA，build 检出同一 SHA，避免决策后新提交造成快照与代码错配。定时跳过不会取消正在排队的正常发布。
-6. 改动了 `counter/` 下任一 `.mjs`（入口是 `index.mjs`）：在 `counter/` 目录执行 `npx wrangler@4 deploy`（与网站发布相互独立）。
+4. 定时任务为 UTC 每小时第 17 分（GitHub 可能延迟，不保证整点或严格一小时新鲜）。仅 schedule 先读取已发布的同源 `wish-snapshot.json` 和一次 Worker `count.json`：计数相同且 `sourceSha` 与 main 一致时成功跳过，不安装依赖、不跑全量测试、不部署；计数增加、首次有效生成或站点代码落后时才继续。旧快照无法验证时不会用空值覆盖；首次明确 404 且 Worker 也失败时，正常代码/资料发布仍可保持无计数种子，但定时任务会跳过。Worker 读取失败时保留旧快照。
+5. 公开 GET 对网络故障、429 和 5xx 最多额外尝试一次，404、4xx、无效 JSON/结构不重试。若已发布旧快照仍无法验证，decide 才按需查询最近一次**成功 Publish Pages 运行**的未过期 `wish-snapshot-input` artifact（默认保留 1 天），下载并校验其中的 `wish-snapshot.json` 后作为 last-known-good 输入；不会下载整站 artifact，也不使用 Actions cache 或 git 历史。找不到有效备用时，schedule 安全跳过；正常代码/资料发布为避免覆盖未知旧快照会失败并要求人工检查，而不是静默删除计数。artifact 恢复值不冒充当前线上 `sourceSha`，因此不会误判代码落后。
+6. 所有发布共用 `estrowatch-pages` concurrency group，`cancel-in-progress: false` 串行排队；`decide` 输出本次 main SHA，build 检出同一 SHA，避免决策后新提交造成快照与代码错配。定时跳过不会取消正在排队的正常发布。
+7. 改动了 `counter/` 下任一 `.mjs`（入口是 `index.mjs`）：在 `counter/` 目录执行 `npx wrangler@4 deploy`（与网站发布相互独立）。
 
 `dist/` 是生成物，不提交；页面由 `site/index.template.html` + `data/*.json` 构建，`engine/finalize_html.py` 负责 CSP 哈希与 canonical/OG。`engine/wish_snapshot.py` 只在 Actions 中显式读取公开 GET；本地 `build.py` 默认离线，只有设置 `WISH_SNAPSHOT_FILE` 才注入快照，文件缺失按首次无快照处理。
 
@@ -143,7 +144,7 @@ npx wrangler@4 d1 execute estrowatch-counter --remote --command "DELETE FROM bat
 - Worker 不写 Cookie、不做指纹、不落盘 IP：IP 仅作为 60 秒限流键存在于 Cloudflare 内存中。
 - `[observability] enabled = false`，关闭 Workers Logs/请求日志采集。
 - 前端所有请求 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`，页面 `<meta name="referrer" content="no-referrer">`。
-- 本地只写 `ew-*` 前缀键（主题、关注、未确认队列、`ew-wish-authority-v1` 最近已知公开计数），页脚提供「清除本地记录」。清除后当前页面在重新打开前不再写回权威缓存；Pages 内置公开快照仍可作为最近已知值显示，它不是个人记录。
+- 本地只写 `ew-*` 前缀键（主题、关注、未确认队列、`ew-wish-authority-v1` 最近已知公开计数、`ew-wish-authority-clear-v1` 五分钟清除同步标记），页脚提供「清除本地记录」。清除后当前页面在重新打开前不再写回权威缓存，其他标签页不会用排队中的旧值立即恢复；Pages 内置公开快照仍可作为最近已知值显示，它不是个人记录。
 - 实时广播只发公开汇总值 `{type,count,updatedAt}`，不含批次 ID、IP、访客标识；DO 不记录消息正文，客户端也不发送任何上行消息。
 - WebSocket 与 HTTP 一样不做身份识别：Origin 校验只防跨站页面，不是身份认证；限流按 IP 近似，不能宣称彻底阻断恶意访问。
 

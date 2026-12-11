@@ -14,6 +14,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 
 VERSION = 1
 MAX_COUNT = 2**53 - 1
@@ -138,10 +139,30 @@ def fetch_json(url: str, *, expected_host: str | None = None, timeout: float = 8
         raise SnapshotError("invalid snapshot JSON") from exc
 
 
+def fetch_with_retry(url: str, *, expected_host: str | None = None, timeout: float = 8.0,
+                     attempts: int = 2, sleep=time.sleep, fetch_impl=fetch_json) -> dict:
+    """One optional retry for transient transport/server failures only."""
+    last = None
+    for attempt in range(max(1, attempts)):
+        try:
+            return fetch_impl(url, expected_host=expected_host, timeout=timeout)
+        except NotFound:
+            raise
+        except SnapshotError as exc:
+            last = exc
+            message = str(exc)
+            transient = ("request failed" in message or "HTTP 429" in message
+                         or any(f"HTTP {code}" in message for code in range(500, 600)))
+            if attempt + 1 >= attempts or not transient:
+                raise
+            sleep(min(1.0, 0.25 * (attempt + 1)))
+    raise last
+
+
 def make_plan(*, event: str, old: dict | None, new: dict | None,
               old_error: Exception | None = None, new_error: Exception | None = None,
               now: str | None = None, current_sha: str | None = None,
-              published_sha: str | None = None) -> dict:
+              published_sha: str | None = None, old_source: str = "published") -> dict:
     """Return an explicit release decision and the snapshot to publish.
 
     ``old=None`` with ``old_error=NotFound`` is the legitimate first-deploy
@@ -149,7 +170,11 @@ def make_plan(*, event: str, old: dict | None, new: dict | None,
     release that would otherwise overwrite it with a null seed.
     """
     first = old is None and isinstance(old_error, NotFound)
+    recovered = old is not None and old_source == "artifact"
     if old is None and not first:
+        if event == "schedule":
+            return {"release": False, "snapshot": None, "reason": "old-snapshot-unverified",
+                    "error": str(old_error)}
         raise SnapshotError("cannot verify whether a previously published snapshot exists") from old_error
     if old is not None:
         old = validate_published(old, now=now)
@@ -171,13 +196,17 @@ def make_plan(*, event: str, old: dict | None, new: dict | None,
 
     if event != "schedule":
         # Code/content/CI/Watch/manual releases always proceed once an old
-        # snapshot is known to be valid or explicitly absent (404). A failed
-        # Worker read preserves the old value; first deploy may remain null.
+        # snapshot is known, explicitly absent (404), or recovered from a
+        # successfully deployed input artifact. A failed Worker read preserves
+        # the old value; first deploy may remain null.
         if old is None and new is None:
             reason = "first-without-snapshot"
+        if recovered and not regression and new is not None:
+            reason = "normal-release"
         return {"release": True, "snapshot": snapshot,
                 "reason": "count-regression" if regression else
-                          "first-without-snapshot" if old is None and new is None else "normal-release"}
+                          "first-without-snapshot" if old is None and new is None else
+                          "restored-artifact" if recovered and new is None else "normal-release"}
 
     if old is None:
         # Do not let an unknown published revision trigger an empty first
@@ -186,6 +215,11 @@ def make_plan(*, event: str, old: dict | None, new: dict | None,
             return {"release": True, "snapshot": new, "reason": "first-snapshot"}
         return {"release": False, "snapshot": None, "reason": "snapshot-unavailable"}
 
+    if recovered:
+        # A restored artifact is a verified last-known-good input, not proof
+        # of the currently published sourceSha. Normal refresh may proceed;
+        # never treat its older SHA as evidence that main is behind.
+        published_sha = current_sha
     if published_sha is None:
         published_sha = old.get("sourceSha")
     code_behind = bool(current_sha and published_sha and current_sha != published_sha)
@@ -211,6 +245,7 @@ def main(argv=None) -> int:
     parser.add_argument("--snapshot-host")
     parser.add_argument("--published-url")
     parser.add_argument("--published-host")
+    parser.add_argument("--fallback-file")
     parser.add_argument("--snapshot-file", required=True)
     parser.add_argument("--decision-file", required=True)
     parser.add_argument("--event", default="workflow_dispatch")
@@ -222,25 +257,35 @@ def main(argv=None) -> int:
 
     old = None
     old_error = None
+    old_source = "published"
     if args.published_url:
         try:
-            old = validate_published(fetch_json(args.published_url, expected_host=args.published_host), now=args.now)
+            old = validate_published(fetch_with_retry(args.published_url, expected_host=args.published_host), now=args.now)
         except Exception as exc:
             old_error = exc
     else:
         old_error = NotFound("published URL not configured")
 
+    if old is None and old_error is not None and args.fallback_file:
+        try:
+            old = read_snapshot(args.fallback_file, now=args.now)
+            old_source = "artifact"
+            old_error = None
+        except Exception as fallback_exc:
+            # Keep the original publication error as the blocking reason.
+            print(f"artifact fallback rejected: {fallback_exc}", file=sys.stderr)
+
     new = None
     new_error = None
     try:
-        new = normalize_worker(fetch_json(args.snapshot_url, expected_host=args.snapshot_host), now=args.now)
+        new = normalize_worker(fetch_with_retry(args.snapshot_url, expected_host=args.snapshot_host), now=args.now)
     except Exception as exc:
         new_error = exc
 
     try:
         plan = make_plan(event=args.event, old=old, new=new, old_error=old_error,
                          new_error=new_error, now=args.now, current_sha=args.current_sha,
-                         published_sha=args.published_sha)
+                         published_sha=args.published_sha, old_source=old_source)
     except SnapshotError as exc:
         plan = {"release": False, "snapshot": None, "reason": "old-snapshot-unverified",
                 "error": str(exc)}
@@ -250,9 +295,12 @@ def main(argv=None) -> int:
     if plan.get("snapshot"):
         write_snapshot(args.snapshot_file, plan["snapshot"], source_sha=args.source_sha)
     print(json.dumps({k: v for k, v in plan.items() if k != "snapshot"}, ensure_ascii=False))
-    return 0 if plan.get("release") or plan.get("reason") in {
-        "unchanged", "count-regression", "snapshot-unavailable",
-        "preserve-old-after-read-failure"} else 1
+    # Emit the decision successfully so the workflow can attempt its artifact
+    # fallback. It enforces failure for an unrecovered normal release after
+    # that step; schedule may skip safely.
+    acceptable_skip = {"unchanged", "count-regression", "snapshot-unavailable",
+                       "preserve-old-after-read-failure", "old-snapshot-unverified"}
+    return 0 if plan.get("release") or plan.get("reason") in acceptable_skip else 1
 
 
 if __name__ == "__main__":

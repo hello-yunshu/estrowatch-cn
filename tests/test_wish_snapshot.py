@@ -40,10 +40,10 @@ class SnapshotValidation(unittest.TestCase):
 
 class ReleasePlan(unittest.TestCase):
     def plan(self, event='schedule', old=None, new=None, old_error=None, new_error=None,
-             current_sha='abc', published_sha='abc'):
+             current_sha='abc', published_sha='abc', old_source='published'):
         return ws.make_plan(event=event, old=old, new=new, old_error=old_error,
                             new_error=new_error, now=NOW, current_sha=current_sha,
-                            published_sha=published_sha)
+                            published_sha=published_sha, old_source=old_source)
 
     def test_same_count_schedule_skips(self):
         p = self.plan(old=snap(100), new=snap(100))
@@ -97,6 +97,23 @@ class ReleasePlan(unittest.TestCase):
         with self.assertRaises(ws.SnapshotError):
             self.plan(event='push', old_error=ws.SnapshotError('network'), new=snap(1))
 
+    def test_unreadable_old_snapshot_schedule_skips_without_empty_release(self):
+        p = self.plan(event='schedule', old_error=ws.SnapshotError('network'), new=snap(1))
+        self.assertFalse(p['release'])
+        self.assertIsNone(p['snapshot'])
+        self.assertEqual(p['reason'], 'old-snapshot-unverified')
+
+    def test_artifact_fallback_preserves_count_and_does_not_feign_code_behind(self):
+        old = dict(snap(100), sourceSha='old-sha')
+        p = self.plan(event='schedule', old=old, new=snap(100),
+                      current_sha='new-sha', published_sha='new-sha', old_source='artifact')
+        self.assertFalse(p['release'], 'same count after recovered artifact is unchanged')
+        normal = self.plan(event='push', old=old, new_error=ws.SnapshotError('down'),
+                           current_sha='new-sha', published_sha='new-sha', old_source='artifact')
+        self.assertTrue(normal['release'])
+        self.assertEqual(normal['snapshot']['count'], 100)
+        self.assertEqual(normal['reason'], 'restored-artifact')
+
     def test_schedule_requires_count_increase_when_current_revision_known(self):
         same = self.plan(old=snap(100), new=snap(100), current_sha='abc', published_sha='abc')
         self.assertFalse(same['release'])
@@ -126,6 +143,27 @@ class ReleasePlan(unittest.TestCase):
         scheduled = self.plan(old=snap(100), new=snap(99))
         self.assertFalse(scheduled['release'])
 
+class DecisionCli(unittest.TestCase):
+    def test_unverified_old_emits_decision_success_for_workflow_fallback(self):
+        import io, contextlib
+        with tempfile.TemporaryDirectory() as d:
+            decision = pathlib.Path(d) / 'decision.json'
+            out = pathlib.Path(d) / 'snapshot.json'
+            argv = ['--snapshot-url', 'https://count.example.com/count.json',
+                    '--published-url', 'https://pages.example.com/wish-snapshot.json',
+                    '--snapshot-file', str(out), '--decision-file', str(decision),
+                    '--event', 'workflow_run', '--now', NOW]
+            from unittest.mock import patch
+            with patch.object(ws, 'fetch_with_retry', side_effect=[ws.SnapshotError('HTTP 500'), snap(100)]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                rc = ws.main(argv)
+            self.assertEqual(rc, 0)
+            plan = json.loads(decision.read_text())
+            self.assertFalse(plan['release'])
+            self.assertEqual(plan['reason'], 'old-snapshot-unverified')
+            self.assertFalse(out.exists())
+
+
 class BuildInjection(unittest.TestCase):
     def test_build_uses_explicit_snapshot_for_both_views_and_json(self):
         import os, tempfile
@@ -150,6 +188,35 @@ class BuildInjection(unittest.TestCase):
             status = json.loads((dist / 'status.json').read_text())
             self.assertEqual(status['wishSnapshot']['count'], 12860)
             self.assertNotIn('lastPublished', status['wishSnapshot'])
+
+class FetchRetry(unittest.TestCase):
+    def test_transient_retries_once_and_success_returns(self):
+        calls = []
+        def fetch(url, **kwargs):
+            calls.append(url)
+            if len(calls) == 1: raise ws.SnapshotError('snapshot request failed: timeout')
+            return {'count': 7}
+        sleeps = []
+        out = ws.fetch_with_retry('https://count.example.com/count.json', fetch_impl=fetch, sleep=sleeps.append)
+        self.assertEqual(out['count'], 7)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(sleeps), 1)
+
+    def test_404_and_invalid_data_are_not_retried(self):
+        for error in (ws.NotFound('404'), ws.SnapshotError('invalid snapshot JSON'), ws.SnapshotError('snapshot HTTP 400')):
+            calls = []
+            def fetch(url, **kwargs): calls.append(1); raise error
+            with self.assertRaises(type(error)):
+                ws.fetch_with_retry('https://count.example.com/count.json', fetch_impl=fetch, sleep=lambda _: None)
+            self.assertEqual(len(calls), 1)
+
+    def test_persistent_server_error_has_one_extra_attempt(self):
+        calls = []
+        def fetch(url, **kwargs): calls.append(1); raise ws.SnapshotError('snapshot HTTP 503')
+        with self.assertRaises(ws.SnapshotError):
+            ws.fetch_with_retry('https://count.example.com/count.json', fetch_impl=fetch, sleep=lambda _: None)
+        self.assertEqual(len(calls), 2)
+
 
 class HttpValidation(unittest.TestCase):
     def test_rejects_plain_http_and_unexpected_host(self):

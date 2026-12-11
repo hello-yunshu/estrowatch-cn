@@ -9,6 +9,7 @@ on:
     branches: [main]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: estrowatch-pages
   cancel-in-progress: false
@@ -31,6 +32,8 @@ jobs:
           python-version: '3.12'
       - id: plan
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           COUNT_SNAPSHOT_URL: ${{ vars.COUNT_SNAPSHOT_URL }}
           SITE_URL: ${{ vars.SITE_URL || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
           EVENT_NAME: ${{ github.event_name }}
@@ -69,6 +72,36 @@ jobs:
           fi
           release=$(python3 -c 'import json; print(str(json.load(open("/tmp/wish-release.json"))["release"]).lower())')
           reason=$(python3 -c 'import json; print(json.load(open("/tmp/wish-release.json"))["reason"])')
+          if [ "$reason" = "old-snapshot-unverified" ]; then
+            echo "Published snapshot unverified; trying the latest successful deployment input artifact" >&2
+            run_id=$(gh run list --workflow "Publish Pages" --status success --limit 5 --json databaseId --jq --arg current "$GITHUB_RUN_ID" '[.[] | select((.databaseId|tostring) != $current)][0].databaseId // empty')
+            if [ -n "$run_id" ]; then
+              artifact_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" --jq '.artifacts[] | select(.name=="wish-snapshot-input" and .expired==false) | .id' | head -1)
+              if [ -n "$artifact_id" ]; then
+                rm -rf /tmp/wish-artifact-fallback && mkdir -p /tmp/wish-artifact-fallback
+                gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > /tmp/wish-artifact-fallback/input.zip
+                python3 -m zipfile -e /tmp/wish-artifact-fallback/input.zip /tmp/wish-artifact-fallback
+                if [ -f /tmp/wish-artifact-fallback/wish-snapshot.json ]; then
+                  set +e
+                  python3 engine/wish_snapshot.py \
+                    --snapshot-url "$COUNT_SNAPSHOT_URL" --snapshot-host "$snapshot_host" \
+                    --published-url "$site/wish-snapshot.json" --published-host "$published_host" \
+                    --fallback-file /tmp/wish-artifact-fallback/wish-snapshot.json \
+                    --snapshot-file /tmp/wish-snapshot.json --decision-file /tmp/wish-release.json \
+                    --event "$EVENT_NAME" --current-sha "$CURRENT_SHA" --source-sha "$CURRENT_SHA"
+                  rc=$?
+                  set -e
+                  if [ "$rc" -ne 0 ]; then cat /tmp/wish-release.json 2>/dev/null || true; exit "$rc"; fi
+                  release=$(python3 -c 'import json; print(str(json.load(open("/tmp/wish-release.json"))["release"]).lower())')
+                  reason=$(python3 -c 'import json; print(json.load(open("/tmp/wish-release.json"))["reason"])')
+                fi
+              fi
+            fi
+          fi
+          if [ "$reason" = "old-snapshot-unverified" ] && [ "$EVENT_NAME" != "schedule" ]; then
+            echo "No verified previous snapshot or artifact fallback; refusing to overwrite it" >&2
+            exit 1
+          fi
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
           echo "sha=$CURRENT_SHA" >> "$GITHUB_OUTPUT"
