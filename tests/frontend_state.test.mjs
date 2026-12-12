@@ -610,18 +610,20 @@ test('late change after a cancelled long press never adds, even beyond 1500ms', 
   assert.equal(h.api.unsent, afterCancel + 1, 'AT must remain usable after cancellation');
 });
 
-test('long press vibrates only on initial down and normal release, never on repeats', async () => {
+test('long press vibrates with every accepted increment and adds no release-only pulse', async () => {
   const h = await harness();
   h.pointer('down');
   assert.deepEqual(h.votes.map(v => v.ms), [8]);
   await h.advance(5000);
   const beforeUp = h.api.unsent;
   assert.ok(beforeUp >= 30, 'long-press counting itself remains unchanged');
-  assert.deepEqual(h.votes.map(v => v.ms), [8], 'repeat hits and full-circle milestones stay silent');
+  assert.equal(h.votes.length, beforeUp, 'initial and repeated increments each vibrate exactly once');
+  assert.ok(h.votes.some(v => v.ms === 25), 'full-circle repeats retain the stronger pulse');
+  const beforeRelease = h.votes.length;
   h.pointer('up');
-  assert.deepEqual(h.votes.map(v => v.ms), [8, 8]);
+  assert.equal(h.votes.length, beforeRelease, 'normal release does not add a separate pulse');
   await h.advance(1000);
-  assert.equal(h.votes.length, 2);
+  assert.equal(h.votes.length, beforeRelease);
 });
 
 test('a short tap has only its initial down vibration and no long-press release pulse', async () => {
@@ -631,31 +633,22 @@ test('a short tap has only its initial down vibration and no long-press release 
   assert.deepEqual(h.votes.map(v => v.ms), [8]);
 });
 
-test('long-press release pulse still happens after a successful initial vibration', async () => {
-  const h = await harness();
-  h.pointer('down');
-  await h.advance(400);
-  h.pointer('up');
-  assert.equal(h.votes.length, 2);
-  assert.deepEqual(h.votes.map(v => v.ms), [8, 8]);
-});
-
-test('failed initial vibration does not queue repeat pulses; normal release gets one attempt', async () => {
+test('successful repeat clears pending compensation and release does not add another vibration', async () => {
   let call = 0;
   const h = await harness({ vibrate: () => ++call > 1 });
   h.pointer('down'); // failure reserves one compensation
-  await h.advance(5000); // repeats never call vibrate or clear/queue extra compensation
+  await h.advance(400); // successful repeated hit clears it
   h.pointer('up');
   assert.equal(h.votes.length, 2);
   assert.deepEqual(h.votes.map((v) => v.ms), [8, 8]);
 });
 
-test('failed long press gets one normal-release pulse; cancellation gets none', async () => {
+test('failed long press tries each hit and adds at most one release compensation; cancellation gets none', async () => {
   const normal = await harness({ vibrate: () => false });
   normal.pointer('down');
   await normal.advance(450);
   normal.pointer('up');
-  assert.deepEqual(normal.votes.map(v => v.ms), [8, 8]);
+  assert.deepEqual(normal.votes.map(v => v.ms), [8, 8, 8]);
   const calls = normal.votes.length;
   await normal.advance(300);
   assert.equal(normal.votes.length, calls);
@@ -664,10 +657,10 @@ test('failed long press gets one normal-release pulse; cancellation gets none', 
   cancelled.pointer('down');
   await cancelled.advance(450);
   cancelled.pointer('cancel');
-  assert.equal(cancelled.votes.length, 1, 'cancel must not add a release pulse');
+  assert.equal(cancelled.votes.length, 2, 'cancel must not flush release compensation');
 });
 
-test('reduced motion and native switch modes never emit the long-press release vibration', async () => {
+test('reduced motion and native switch modes never vibrate during a long press or release', async () => {
   const reduced = await harness({ reducedMotion: true });
   reduced.pointer('down');
   await reduced.advance(400);
