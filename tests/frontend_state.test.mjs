@@ -209,7 +209,7 @@ async function harness(options = {}) {
     diagnostics:()=>({want:wantLive(),can:canRead(),awake:awake(),wsUrl,snapshotUrl,idle:idleFor(),hidden:document.hidden,online:navigator.onLine,liveWs,liveTimer}),
     wirePress,bindWish,flushWish,connectLive,scheduleLive,startDegrade,pollOnce,closeLive,
     stopDegrade,markStable,wantConnection,wakeLive,flushHaptic,nativeTap,mountNativeSwitch,
-    get nativeInput(){return nativeInput},get nativeRO(){return nativeRO},get nativeHaptic(){return nativeHaptic},
+    get nativeInput(){return nativeInput},get nativeRO(){return nativeRO},get nativeHaptic(){return nativeHaptic},set nativeHaptic(v){nativeHaptic=v},
     resetBudget:()=>{if(typeof resetLiveBudget==='function')resetLiveBudget()},
     stubWish(){
       updateWish=()=>{};paintWish=()=>{};settleNumber=()=>{};scheduleSend=()=>{};
@@ -610,32 +610,53 @@ test('late change after a cancelled long press never adds, even beyond 1500ms', 
   assert.equal(h.api.unsent, afterCancel + 1, 'AT must remain usable after cancellation');
 });
 
-test('a later haptic failure cannot re-arm compensation after an earlier success', async () => {
-  let call = 0;
-  const h = await harness({ vibrate: () => ++call === 1 });
-  h.pointer('down'); // success
-  await h.advance(400); // failure, but feedback already succeeded in this gesture
+test('long press vibrates only on initial down and normal release, never on repeats', async () => {
+  const h = await harness();
+  h.pointer('down');
+  assert.deepEqual(h.votes.map(v => v.ms), [8]);
+  await h.advance(5000);
+  const beforeUp = h.api.unsent;
+  assert.ok(beforeUp >= 30, 'long-press counting itself remains unchanged');
+  assert.deepEqual(h.votes.map(v => v.ms), [8], 'repeat hits and full-circle milestones stay silent');
   h.pointer('up');
-  assert.equal(h.votes.length, 2, 'no extra release compensation after prior success');
+  assert.deepEqual(h.votes.map(v => v.ms), [8, 8]);
+  await h.advance(1000);
+  assert.equal(h.votes.length, 2);
 });
 
-test('successful repeat clears pending compensation and release does not add another vibration', async () => {
+test('a short tap has only its initial down vibration and no long-press release pulse', async () => {
+  const h = await harness();
+  h.pointer('down');
+  h.pointer('up');
+  assert.deepEqual(h.votes.map(v => v.ms), [8]);
+});
+
+test('long-press release pulse still happens after a successful initial vibration', async () => {
+  const h = await harness();
+  h.pointer('down');
+  await h.advance(400);
+  h.pointer('up');
+  assert.equal(h.votes.length, 2);
+  assert.deepEqual(h.votes.map(v => v.ms), [8, 8]);
+});
+
+test('failed initial vibration does not queue repeat pulses; normal release gets one attempt', async () => {
   let call = 0;
   const h = await harness({ vibrate: () => ++call > 1 });
   h.pointer('down'); // failure reserves one compensation
-  await h.advance(400); // success clears it
+  await h.advance(5000); // repeats never call vibrate or clear/queue extra compensation
   h.pointer('up');
   assert.equal(h.votes.length, 2);
   assert.deepEqual(h.votes.map((v) => v.ms), [8, 8]);
 });
 
-test('failed gesture gets at most one normal-release compensation; cancellation gets none', async () => {
+test('failed long press gets one normal-release pulse; cancellation gets none', async () => {
   const normal = await harness({ vibrate: () => false });
   normal.pointer('down');
   await normal.advance(450);
   normal.pointer('up');
+  assert.deepEqual(normal.votes.map(v => v.ms), [8, 8]);
   const calls = normal.votes.length;
-  assert.equal(calls, 3, 'initial + one repeat + one release compensation');
   await normal.advance(300);
   assert.equal(normal.votes.length, calls);
 
@@ -643,7 +664,22 @@ test('failed gesture gets at most one normal-release compensation; cancellation 
   cancelled.pointer('down');
   await cancelled.advance(450);
   cancelled.pointer('cancel');
-  assert.equal(cancelled.votes.length, 2, 'cancel must not flush compensation');
+  assert.equal(cancelled.votes.length, 1, 'cancel must not add a release pulse');
+});
+
+test('reduced motion and native switch modes never emit the long-press release vibration', async () => {
+  const reduced = await harness({ reducedMotion: true });
+  reduced.pointer('down');
+  await reduced.advance(400);
+  reduced.pointer('up');
+  assert.equal(reduced.votes.length, 0);
+
+  const native = await harness();
+  native.api.nativeHaptic = true;
+  native.pointer('down');
+  await native.advance(400);
+  native.pointer('up');
+  assert.equal(native.votes.length, 0);
 });
 
 test('the twentieth hit uses 25ms instead of stacking an 8ms call', async () => {

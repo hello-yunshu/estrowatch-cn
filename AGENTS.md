@@ -19,7 +19,7 @@
 - design/baseline/EstroWatch-approved.html 为视觉参考；原始 V4 永久保留。实际模板为 site/index.template.html；dist 是生成物，不直接维护。
 - 保留单列布局、插画、明暗配色、默认自动主题、原显示器图标、菜单间距、许愿按钮原生 🙏 与八种粒子、左对齐页脚及 X/GitHub 链接。除明确授权或必要缺陷修复外，不重设计。
 - 涉及 UI 的修改应验证 320、390、768、1024、1440px，浅色、深色、自动切换及键盘操作；优先真实浏览器截图。纯数据更新无需重复视觉审计。
-- 触觉与长按是定稿行为，改动前先读 `docs/IMPLEMENTATION.md` 的「触觉与长按手势」：透明原生 switch 覆盖层必须与按钮同级、只用 `opacity:0` 隐藏（禁止 `appearance:none`/`display:none`/`visibility:hidden`/`pointer-events:none`，禁止 JS 复位 `checked` 或重建 input）；普通点击 8 ms、满圈 25 ms 且按「每次有效命中」调用，不得退回整段手势去重。iOS 长按逐次触感未经实机确认，不得写入生产承诺或脚本循环。
+- 触觉与长按是定稿行为，改动前先读 `docs/IMPLEMENTATION.md` 的「触觉与长按手势」：透明原生 switch 覆盖层必须与按钮同级、只用 `opacity:0` 隐藏（禁止 `appearance:none`/`display:none`/`visibility:hidden`/`pointer-events:none`，禁止 JS 复位 `checked` 或重建 input）；普通点击 8 ms、满圈 25 ms；长按自动重复不逐次震动，只在达到 400 ms 阈值后的正常抬手再尝试一次 8 ms，取消/滑出/后台不补震；普通轻点仍只有首次反馈及失败时的抬手补偿，不得退回整段手势去重。iOS 长按触感由系统控制且未经真机验证，不得写入生产承诺或脚本循环。
 
 ## 成本、权限与发布
 - 默认不用付费 API；已有 LLM 每日2次、每周8次、每批4条、输出700 tokens 上限不得擅自放宽。无新增不调用；失败不自动重试。桌面 Agent 优先直接核验资料。

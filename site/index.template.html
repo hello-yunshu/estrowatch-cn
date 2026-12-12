@@ -345,7 +345,7 @@ let lastAuthority=null,sessionAuthority=null,authorityCacheSuppressed=false,hasD
 let authorityVerificationStarted=false,authorityVerificationRetryAt=-Infinity,displayHold=null,bufferedVerified=false,authorityClearFloor=0;
 let wishBusy=false,simRequests=0,lastSend=-Infinity,firstUnsent=0,retries=0,retryAt=0,paused=false,generation=0,batchSince=0;
 let idleTimer=0,sendTimer=0,frameId=0,retractAt=0,retractFrom=0,celebrateUntil=0,lastHit=-Infinity,remoteTimer=0;
-let holdDelay=0,holdInterval=0,activePointer=null,holdButton=null,lastActivity=performance.now();
+let holdDelay=0,holdInterval=0,activePointer=null,holdButton=null,holdReached=false,lastActivity=performance.now();
 // 实时读数状态：单连接、可休眠、失败降级；不靠常驻定时器轮询。
 let liveWs=null,liveEpoch=0,liveOpen=false,liveTries=0,liveTimer=0,liveStableAt=0,liveLeader=false,lockCtl=null;
 let liveBlocked=false,liveRetryAt=0;
@@ -488,7 +488,7 @@ function applySnapshot(verified=bufferedVerified){if(buffered===null||inFlight)r
  clearTimeout(remoteTimer);remoteTimer=0;
  if(protectedMotion()){remoteTimer=setTimeout(()=>applySnapshot(verified),Math.max(100,800-(performance.now()-lastHit)));return;}
  const n=buffered;buffered=null;bufferedVerified=false;const before=currentWish();confirmed=n;displaySeed=n;sessionAuthority=n;authorityUnconfirmed=false;displayHold=null;updateWish(before!==currentWish());}
-function stopWishHold(){clearTimeout(holdDelay);clearInterval(holdInterval);holdDelay=holdInterval=0;if(holdButton)holdButton.classList.remove('is-pressed');activePointer=null;holdButton=null;applySnapshot();}
+function stopWishHold(){clearTimeout(holdDelay);clearInterval(holdInterval);holdDelay=holdInterval=0;if(holdButton)holdButton.classList.remove('is-pressed');activePointer=null;holdButton=null;holdReached=false;applySnapshot();}
 function cancelGesture(pointerId){if(pointerId!=null&&activePointer!==null&&pointerId!==activePointer)return;markGestureCancelled(pointerId);discardHaptic(pointerId);stopWishHold();}
 function cancelAllGesture(){cancelGesture(null);}
 function paintWish(now=performance.now()){const btn=root.querySelector('#wish'),ring=btn?.querySelector('.wishring');if(!ring)return;let phase='idle',progress=0;if(cycleClicks){phase='collecting';progress=cycleClicks/WISH_GOAL;}else if(now<celebrateUntil){phase='celebrate';progress=1;}else if(retractAt&&now<retractAt+WISH_RETRACT&&!wishReduced.matches){phase='retracting';let t=Math.max(0,Math.min(1,(now-retractAt)/WISH_RETRACT));progress=retractFrom*(1-t)**2;}btn.dataset.phase=phase;ring.style.strokeDashoffset=String(100*(1-progress));ring.style.opacity=progress>0?'1':'0';btn.title=paused?'部分心愿尚未确认，等待重试或恢复网络':cycleClicks?`本圈 ${cycleClicks}/${WISH_GOAL} · 停止点击2秒自动提交`:pendingCount()?'心愿已合并，等待服务器确认':'点击或长按 · 每20次一个小彩蛋';}
@@ -546,11 +546,10 @@ function closeCycle(full){clearTimeout(idleTimer);if(!cycleClicks)return;let now
 function wishEgg(btn){if(wishReduced.matches)return;const orb=btn.querySelector('.wishorb');orb.getAnimations().forEach(a=>a.cancel());orb.animate([{transform:'scale(1)'},{transform:'scale(1.2) rotate(-9deg)',offset:.36},{transform:'scale(.98) rotate(5deg)',offset:.72},{transform:'scale(1)'}],{duration:370,easing:'ease-out'});btn.querySelector('.wish-egg')?.remove();const egg=document.createElement('span');egg.className='wish-egg';egg.setAttribute('aria-hidden','true');egg.innerHTML=Array.from({length:6},(_,i)=>`<i style="--a:${i*60}deg;--r:${25+(i%2)*9}px">${i%2?'✦':'♡'}</i>`).join('');orb.append(egg);setTimeout(()=>egg.remove(),520);}
 // 7.2 触觉反馈：两条互斥路径，都是渐进增强。
 // (1) iOS/iPadOS 触屏：透明原生 <input type="checkbox" switch> 覆盖在可见按钮上，由真实触摸
-//     触发系统级触感。该方案已由用户在实体 iPhone 上实测确认；此路径不再调用标准振动接口
+//     触发系统级触感；用户复测各组均无明显震动后不再调整。此路径不调用标准振动接口
 //     （iOS 也不支持），避免双重反馈。
-// (2) 其他支持 Vibration API 的浏览器：每次有效点击独立尝试一次——普通 8ms、满圈 25ms
-//     （替代该次 8ms，不叠加），长按的每次有效计数同样尝试。这里不再按 pointerId 对整段手势
-//     去重，否则长按只会震一次。
+// (2) 其他支持 Vibration API 的浏览器：普通有效点击尝试一次——8ms、满圈 25ms
+//     （替代该次 8ms，不叠加）；长按重复计数静音，只在正常松手时再尝试一次 8ms。
 // 自动更新、ACK、广播、载入、无效操作都不触发；不排队、不连续震。
 let nativeHaptic=false,hapticCompensate=0,hapticOwner=null,hapticSucceeded=false;
 function vibrate(ms){try{return Boolean(navigator.vibrate&&navigator.vibrate(ms))}catch{return false}}
@@ -568,10 +567,12 @@ function wishHaptic(ms,pointerId){
  else if(ms>hapticCompensate)hapticCompensate=ms;
 }
 // 只在同一手势的正常抬手（pointerup）调用；取消、滑出、后台一律 discard。
-function flushHaptic(pointerId){
+function flushHaptic(pointerId,longPress=false){
  if(pointerId!=null&&hapticOwner!==pointerId)return;
  const ms=hapticCompensate;hapticCompensate=0;hapticOwner=null;hapticSucceeded=false;
- if(ms)vibrate(ms);
+ // 长按只保留抬手这一次反馈；普通轻点仍只在首次调用失败时补偿。
+ if(longPress){if(!nativeHaptic&&!wishReduced.matches)vibrate(WISH_HAPTIC_LIGHT_MS);}
+ else if(ms)vibrate(ms);
 }
 function discardHaptic(pointerId){if(pointerId==null||hapticOwner===pointerId){hapticCompensate=0;hapticOwner=null;hapticSucceeded=false;}}
 
@@ -673,12 +674,12 @@ function mountNativeSwitch(btn,wire){
  input.addEventListener('change',e=>nativeTap('change',e));
  return input;
 }
-function wishHit(btn,pointerId){markActivity();if(pendingCount()>=MAX_QUEUE||currentWish()===Number.MAX_SAFE_INTEGER){btn.title='待确认队列已满，请稍后再试';return;}lastHit=performance.now();settleNumber();clearTimeout(idleTimer);retractAt=0;celebrateUntil=0;if(!unsent)firstUnsent=lastHit;unsent++;cycleClicks++;persistWish();const full=cycleClicks===WISH_GOAL;updateWish();if(full){closeCycle(true);wishEgg(btn);}else{paintWish();idleTimer=setTimeout(()=>closeCycle(false),WISH_IDLE);}if(unsent>=100||lastHit-firstUnsent>=5000)scheduleSend();wishHaptic(full?WISH_HAPTIC_FULL_MS:WISH_HAPTIC_LIGHT_MS,pointerId);if(wishReduced.matches)return;
+function wishHit(btn,pointerId,silentHaptic=false){markActivity();if(pendingCount()>=MAX_QUEUE||currentWish()===Number.MAX_SAFE_INTEGER){btn.title='待确认队列已满，请稍后再试';return;}lastHit=performance.now();settleNumber();clearTimeout(idleTimer);retractAt=0;celebrateUntil=0;if(!unsent)firstUnsent=lastHit;unsent++;cycleClicks++;persistWish();const full=cycleClicks===WISH_GOAL;updateWish();if(full){closeCycle(true);wishEgg(btn);}else{paintWish();idleTimer=setTimeout(()=>closeCycle(false),WISH_IDLE);}if(unsent>=100||lastHit-firstUnsent>=5000)scheduleSend();if(!silentHaptic)wishHaptic(full?WISH_HAPTIC_FULL_MS:WISH_HAPTIC_LIGHT_MS,pointerId);if(wishReduced.matches)return;
  btn.getAnimations().filter(a=>a.effect?.target===btn).forEach(a=>a.cancel());btn.animate([{transform:'scale(.955)'},{transform:'scale(1.025)',offset:.44},{transform:'scale(1)'}],{duration:165,easing:'cubic-bezier(.2,.75,.25,1)'});const num=btn.querySelector('.wishcount');num.getAnimations().filter(a=>a.effect?.target===num).forEach(a=>a.cancel());num.animate([{transform:'translateY(.6px) scale(1.02,.93)'},{transform:'translateY(-2px) scale(1.035,1.07)',offset:.32},{transform:'translateY(.6px) scale(.99,.985)',offset:.67},{transform:'translateY(-.15px) scale(1.005,1.01)',offset:.85},{transform:'none'}],{duration:190,easing:'linear'});const pop=document.createElement('span');pop.className='wishpop';pop.setAttribute('aria-hidden','true');pop.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+wishIcons[Math.floor(Math.random()*wishIcons.length)]+'</svg><span>+1</span>';pop.style.setProperty('--dx',(-32+Math.random()*66)+'px');pop.style.setProperty('--dy',(-64-Math.random()*20)+'px');pop.style.setProperty('--rot',(-13+Math.random()*26)+'deg');while(btn.querySelectorAll('.wishpop').length>=12)btn.querySelector('.wishpop').remove();btn.append(pop);setTimeout(()=>pop.remove(),900);}
 function wirePress(el,btn){
  el.onpointerdown=e=>{
   if(e.button!==0||!e.isPrimary||activePointer!==null)return;
-  activePointer=e.pointerId;holdButton=btn;btn.classList.add('is-pressed');
+  activePointer=e.pointerId;holdButton=btn;holdReached=false;btn.classList.add('is-pressed');
   beginGesture(e.pointerId,'pointer');
   // 保留当前已经实机确认单击触感的捕获行为；无捕获/input 自身捕获只在
   // haptic.html 的 C/C+ 对照组验证，未经真机证据不替换生产路径。
@@ -687,9 +688,10 @@ function wirePress(el,btn){
   if(gesture)gesture.counted=true;
   holdDelay=setTimeout(()=>{
    if(holdButton===btn&&activePointer===e.pointerId&&btn.isConnected){
-    wishHit(btn,e.pointerId);
+    holdReached=true;
+    wishHit(btn,e.pointerId,true);
     holdInterval=setInterval(()=>{
-     if(holdButton===btn&&activePointer===e.pointerId&&btn.isConnected&&!document.hidden)wishHit(btn,e.pointerId);
+     if(holdButton===btn&&activePointer===e.pointerId&&btn.isConnected&&!document.hidden)wishHit(btn,e.pointerId,true);
      else if(activePointer===e.pointerId)cancelGesture(e.pointerId,'自动中止');
     },125);
    }
@@ -702,7 +704,8 @@ function wirePress(el,btn){
  };
  el.onpointerup=e=>{
   if(e.pointerId!==activePointer)return;
-  flushHaptic(e.pointerId); // 只有此前从未成功反馈的手势才补一次
+  const wasLongPress=holdReached;
+  flushHaptic(e.pointerId,wasLongPress);
   endGesture(e.pointerId);
   stopWishHold();
  };

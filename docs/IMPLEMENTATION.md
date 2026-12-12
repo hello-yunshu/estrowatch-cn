@@ -50,18 +50,18 @@
 - **手势序列去重**：`gesture` 记录当前 pointer 的 `changePending/clickPending`。iOS 真实顺序是 `pointerdown → pointerup → change → click`，只有 `pointerdown` 结算计数；该序列自己的迟到 `change`/`click` 各消费一次，不会在释放时重复加数。取消后的迟到 `change` 不补数；新的 `pointerdown` 立即建立新序列，`click.detail===0` 的键盘/辅助技术激活始终独立计数，不用 1500 ms 全局窗口封锁后续操作。滑出、`pointercancel`、`touchcancel`、相关 `lostpointercapture`、窗口失焦、页面进入后台、DOM 重建都会停止两个定时器；次要指针的取消/抬起不会结束主手势，**已发生的有效计数不撤销**。
 - **稳定命中边界**：原生路径直接取未缩放 input 的矩形；普通按钮用当前视觉中心与未动画的 `offsetWidth/offsetHeight` 还原布局矩形，避免 165 ms 按压缩放让静止在边缘的手指被误判滑出。窗口滚动、旋转与 ResizeObserver 继续更新覆盖层。
 - **节奏不变**：初始有效点击 + 400 ms 后首次重复 + 此后每 125 ms 一次；`activePointer`、pointer id 与 `holdButton` 共同守卫一次手势只有一个连发定时器。
-- **Android 触觉按「每次有效命中」调用**：普通点击 `navigator.vibrate(8)`，第 20 次满圈用 `navigator.vibrate(25)` **替代**该次的 8 ms；长按自动重复的每次有效命中同样各调一次（125 ms 节奏），跨满圈时那一次必须是 25 ms。仅当**同一次手势此前从未成功反馈**时保留一次正常抬手补偿；任一重复成功即清除补偿，之后单次失败不会重新武装。取消、滑出、后台、减弱动态效果时丢弃，取消/滑出绝不补震。
+- **普通点击与长按分开处理**：普通点击调用 `navigator.vibrate(8)`，第 20 次满圈用 `navigator.vibrate(25)` **替代**该次的 8 ms。达到 400 ms 阈值后的首次重复及后续 125 ms 自动重复均传 `silentHaptic=true`，不再逐次震动，跨满圈也不震动；正常抬手时由 `holdReached` 识别长按并只调用一次 `navigator.vibrate(8)`。普通轻点仍只在同一次手势此前从未成功时保留一次抬手补偿；长按的固定抬手脉冲不与该补偿叠加。取消、滑出、后台、减弱动态效果时丢弃，取消/滑出绝不补震。
 - **覆盖层生命周期**：统一 `teardownNativeSwitch()` 断开 ResizeObserver、清理 input 引用与 `nativeHaptic`；挂载失败不残留 native 状态。`prefers-reduced-motion` 变化时先取消手势再卸载/重挂。生产保留已由用户确认单击有效的「捕获到可见按钮」路径；不把自检页的无捕获/input 自身捕获实验直接替换上线。
-- **iOS 长按连发是否逐次震动未经实机确认**：不在生产里写脚本循环、不伪造更重的满圈触感。独立 `haptic.html` 提供 A（纯 Switch）、B（当前生产捕获）、C（不转移捕获）、C+（捕获到 input 自身）对照，分别记录事件数、有效计数与用户主观触感；该页不调用 Vibration API，不能用来证明 Android 马达。
+- **iOS 触感不承诺、不继续实验**：2026-12-12 真机复测各组均无明显震动后，用户决定停止调整；不在生产里写脚本循环、不伪造按下/松手或满圈触感。独立 `haptic.html` 保留既有 A/B/C/C+ 事件记录，供以后排查，但它不调用 Vibration API，不能用来证明 Android 马达或 iOS 会有两次反馈。
 
 
 ## 验证方式
 
 - `python -m unittest discover -s tests`：53 项（窗口过滤、泛词拒绝、日期解析、构建门禁、自检页 CSP，以及快照校验、
   发布决策、旧值保留、回退拒绝、首次 404、代码落后与普通/专业视图注入）。
-- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 38 项。
+- `node --test counter/test_worker.mjs tests/frontend_state.test.mjs`：Worker 34 项 + 前端状态机 41 项。
   前端用例直接执行模板中的真实内联脚本，覆盖 Pages 首屏种子、缓存优先/损坏/存储异常、恢复与新发起批次、
-  ACK/暂存值竞态、终止失败、缓存清理、长按节奏、稳定边界、多指/取消、AT 去重、8/25 ms 与补偿清理、
+  ACK/暂存值竞态、终止失败、缓存清理、长按节奏、稳定边界、多指/取消、AT 去重、长按仅按下/抬手两次与普通点击 8/25 ms、
   WS 有限预算、HTTP 独立世代、隐藏/休眠预算、POST/HTTP 权威值广播、锁旧回调与挂载失败回退；不访问网络。
 - 真实 Chromium 使用隔离 mock 验证首屏、WS 校准、刷新恢复、离线/重载/后退、HTTP 降级、本地缓存清理与
   390/1024 明暗布局。延迟 NumberFlow 3 秒并阻断 WS 的同条件本地对照中，旧版 5 次在 1.8 秒内均无可见计数，
