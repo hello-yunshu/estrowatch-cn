@@ -1,6 +1,6 @@
 {
   "lastPublished": "2026.11.26",
-  "lastRun": "2026-12-19T14:32+08:00",
+  "lastRun": "2026-12-20T14:42+08:00",
   "llm": {
     "calls": 0,
     "state": "disabled"
@@ -17,22 +17,22 @@
     "cninfo": {
       "candidates_seen": 0,
       "coverage": "巨潮全文检索返回的候选；已按公告日期剔除窗口外结果，按原始 URL 去重；未核验正文",
-      "last_success": "2026-12-19",
+      "last_success": "2026-12-20",
       "out_of_window": 10,
       "state": "ok",
       "window": [
-        "2026-12-16",
-        "2026-12-19"
+        "2026-12-17",
+        "2026-12-20"
       ]
     },
     "ctgov": {
       "candidates_seen": 0,
       "coverage": "国际登记、明确中国地点；全部候选人工审核",
-      "last_success": "2026-12-19",
+      "last_success": "2026-12-20",
       "state": "ok",
       "window": [
-        "2026-12-16",
-        "2026-12-19"
+        "2026-12-17",
+        "2026-12-20"
       ]
     },
     "ctr-direct": {
@@ -44,15 +44,15 @@
     },
     "jincheng": {
       "coverage": "关键词附近文本；变化进入审核，不自动判定状态",
-      "last_success": "2026-12-19",
+      "last_success": "2026-12-20",
       "state": "ok"
     },
     "nmpa-direct": {
-      "coverage": "国家药监局公告通告；已可访问，但未配置检索解析，仍需人工抽查",
-      "http_status": 200,
+      "coverage": "国家药监局公告通告；自动请求被验证页拦截，未绕过，需人工在浏览器核验",
+      "http_status": 412,
       "last_success": "2026-12-19",
       "needs_manual": true,
-      "state": "reachable"
+      "state": "blocked"
     },
     "smpaa": {
       "coverage": "上海阳光医药采购网通知公告（挂网、采购资格、价格）；地方平台，不代表全国；站点返回验证页，需浏览器人工查看",
@@ -62,14 +62,14 @@
     },
     "trial-combo-mirror": {
       "coverage": "关键词附近文本；变化进入审核，不自动判定状态",
-      "last_success": "2026-12-19",
+      "last_success": "2026-12-20",
       "state": "ok"
     },
     "trial-spray-mirror": {
       "coverage": "关键词附近文本；变化进入审核，不自动判定状态",
-      "last_success": "2026-12-19",
+      "last_success": "2026-12-20",
       "state": "ok"
     }
   },
-  "summary": "5/6 个监测来源正常；2 个官方站点需人工核验"
+  "summary": "5/6 个监测来源正常；3 个官方站点需人工核验"
 }
